@@ -211,6 +211,23 @@
       color: var(--off);
     }
 
+    /* Recovery — only visible when audio came back silent */
+    .recover-btn {
+      margin-top: 8px;
+      font-size: 10px;
+      border-color: #f7c46a;
+      color: #f7c46a;
+      background: rgba(247, 196, 106, 0.08);
+    }
+
+    .recover-btn:hover {
+      border-color: #f7c46a;
+      color: #fff;
+      background: rgba(247, 196, 106, 0.16);
+    }
+
+    .recover-btn[hidden] { display: none; }
+
     /* ── Route status ──
        Reports what the audio engine is actually doing, which is not the same
        thing as what the power toggle says. */
@@ -359,6 +376,10 @@
 
     <!-- Reset all overrides on every open tab at once -->
     <button class="ctrl-btn clear-btn" id="clearAllBtn">✕  Clear All Tabs</button>
+
+    <!-- Only shown when audio came back silent. Reloading is the sole recovery:
+         the browser hook cannot be undone once taken. -->
+    <button class="ctrl-btn recover-btn" id="recoverBtn" hidden>↻  Reload Page To Restore Audio</button>
   </div>
 
   <div class="footer">

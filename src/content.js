@@ -65,7 +65,10 @@
   // Every failure path used to be a silent catch, which made it impossible to
   // find out which sites break. These counters are local-only and are read by
   // the popup to show real status.
-  const diag = { hooked: 0, pending: 0, hookThrew: 0, skippedStream: 0, skippedDrm: 0 };
+  const diag = {
+    hooked: 0, pending: 0, hookThrew: 0,
+    skippedStream: 0, skippedDrm: 0, silentBlocked: 0
+  };
 
   // ─── Audio Context ────────────────────────────────────────────────────────
   function getContext() {
@@ -176,6 +179,8 @@
       // Build the right graph for current mode (may insert mono/swap nodes)
       rebuildGraph(el);
 
+      watchForSilence(el, source, ctx);
+
     } catch (err) {
       diag.hookThrew++;
       // If the source exists, its audio is already diverted. Getting it
@@ -186,6 +191,65 @@
           source.connect(ctx.destination);
         } catch (e) {}
       }
+    }
+  }
+
+  // ─── Blocked-audio detection ──────────────────────────────────────────────
+  // When a page's media comes from a cross-origin server that sends no CORS
+  // headers, Chrome feeds the graph pure zeroes. Nothing throws, nothing is
+  // logged, and the hook cannot be undone — so the extension used to sit there
+  // reporting "routing 1 source" while the user heard silence.
+  //
+  // This REPORTS ONLY. It does not disable, blacklist, or rewire anything.
+  // Earlier attempts to auto-disable on this signal were reverted because
+  // acting on it broke working sites; showing the user what happened carries
+  // none of that risk, and silence with no explanation is the worst outcome
+  // available.
+  function watchForSilence(el, source, ctx) {
+    let analyser;
+    try {
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      source.connect(analyser); // tap only — analyser output goes nowhere
+    } catch (e) {
+      return;
+    }
+
+    const buf = new Float32Array(analyser.fftSize);
+    let zeroRuns = 0;
+    let checks = 0;
+
+    const timer = setInterval(() => {
+      checks++;
+
+      // Only meaningful while the element is genuinely producing audio.
+      const playing = !el.paused && !el.ended && !el.muted && el.volume > 0;
+      if (playing) {
+        analyser.getFloatTimeDomainData(buf);
+        let peak = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const a = Math.abs(buf[i]);
+          if (a > peak) peak = a;
+        }
+
+        if (peak > 0) {
+          finish();          // real signal — nothing wrong here
+          return;
+        }
+        zeroRuns++;
+        if (zeroRuns >= 5) { // ~2.5s of unbroken digital silence while playing
+          diag.silentBlocked++;
+          finish();
+          return;
+        }
+      }
+
+      if (checks >= 30) finish(); // give up quietly rather than poll forever
+    }, 500);
+
+    function finish() {
+      clearInterval(timer);
+      try { analyser.disconnect(); } catch (e) {}
     }
   }
 

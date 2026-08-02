@@ -14,6 +14,7 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
   const volSlider    = document.getElementById('volSlider');
   const volValue     = document.getElementById('volValue');
   const routeStatus  = document.getElementById('routeStatus');
+  const recoverBtn   = document.getElementById('recoverBtn');
   const feedbackLink = document.getElementById('feedbackLink');
 
   let enabled = false;
@@ -157,7 +158,8 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
       `waiting on gesture: ${status?.diag?.pending ?? 0}`,
       `hook errors: ${status?.diag?.hookThrew ?? 0}`,
       `live streams skipped: ${status?.diag?.skippedStream ?? 0}`,
-      `drm skipped: ${status?.diag?.skippedDrm ?? 0}`
+      `drm skipped: ${status?.diag?.skippedDrm ?? 0}`,
+      `silent/blocked: ${status?.diag?.silentBlocked ?? 0}`
     ].join('\n');
     chrome.tabs.create({
       url: `${FEEDBACK_URL}?title=${encodeURIComponent(`[site] ${host}`)}&body=${encodeURIComponent(body)}`
@@ -189,6 +191,14 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
     }
     if (status.diag?.skippedDrm > 0) {
       setRoute('protected content — cannot be split', 'bad');
+      return;
+    }
+    // Hooked successfully but the browser is feeding us zeroes — cross-origin
+    // media the site is not allowed to share. The hook cannot be undone, so a
+    // reload is the only way to get the audio back.
+    if (status.diag?.silentBlocked > 0) {
+      setRoute('audio blocked by this site', 'bad');
+      recoverBtn.hidden = false;
       return;
     }
     if (status.contextState === 'suspended') {
@@ -224,5 +234,14 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
     routeStatus.textContent = text;
     routeStatus.className = `route-status ${kind}`;
   }
+
+  // Reload is genuine recovery, not a shrug: createMediaElementSource cannot be
+  // undone, so a fresh page is the only way to get untouched audio back.
+  recoverBtn.addEventListener('click', async () => {
+    if (!activeTabId) return;
+    await chrome.runtime.sendMessage({ type: 'CLEAR_ALL_OVERRIDES' }).catch(() => {});
+    chrome.tabs.reload(activeTabId);
+    window.close();
+  });
 
 })();
