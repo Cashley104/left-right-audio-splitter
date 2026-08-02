@@ -1,0 +1,15 @@
+# Packaged builds
+*.zip
+*.crx
+*.pem
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+*.swp
+
+# Local Claude Code settings (machine-specific)
+.claude/settings.local.json
+
+# Stray brace-expansion artifact
+{icons,src}/
