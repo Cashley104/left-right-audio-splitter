@@ -19,11 +19,19 @@
   // the content script but not the user's per-tab settings, so without this the
   // extension came back up switched off and the user had to re-enable it after
   // every navigation.
-  chrome.runtime.sendMessage({ type: 'FRAME_READY' })
+  chrome.runtime.sendMessage({ type: 'FRAME_READY', host: location.hostname })
     .then((state) => { if (state) applyTabState(state); })
     .catch(() => {});
 
   function applyTabState(s) {
+    // Capture mode owns this host. Stand down completely — taking the
+    // irreversible element hook here would zero the tab's audio output before
+    // the capture engine could read it, which is the very failure this route
+    // exists to get around.
+    if (s.captureMode) {
+      captureMode = true;
+      return;
+    }
     monoFixActive = !!s.monoFix;
     swapActive    = !!s.swap;
     panOverride   = s.panOverride ?? null;
@@ -40,6 +48,7 @@
   let currentPan = 0;
   let enabled = false;
   let hooked = false; // stays false until user explicitly activates a function
+  let captureMode = false; // this host is handled by the capture engine instead
 
   // Master AudioContext for this page
   let sharedCtx = null;
@@ -128,6 +137,7 @@
   // ─── Panner Node Setup ───────────────────────────────────────────────────
   function createPannerForElement(el) {
     if (mediaNodes.has(el)) return;
+    if (captureMode) return; // capture engine owns this host
 
     // Refuse to burn the irreversible hook where it can only produce silence.
     if (isDrmHost) {
@@ -504,6 +514,7 @@
         volume: userVolume,
         diag: { ...diag, pending: pendingElements.size, observed: observedElements.size },
         contextState: sharedCtx ? sharedCtx.state : 'none',
+        captureMode,
         host: location.hostname
       });
       return true;

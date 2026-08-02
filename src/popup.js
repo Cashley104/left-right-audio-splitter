@@ -15,6 +15,8 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
   const volValue     = document.getElementById('volValue');
   const routeStatus  = document.getElementById('routeStatus');
   const recoverBtn   = document.getElementById('recoverBtn');
+  const captureBtn   = document.getElementById('captureBtn');
+  const captureNote  = document.getElementById('captureNote');
   const feedbackLink = document.getElementById('feedbackLink');
 
   let enabled = false;
@@ -184,9 +186,14 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
   // it claimed to be working while the user heard nothing.
   async function refreshRouteStatus() {
     const status = await queryFrames({ type: 'GET_TAB_STATE' });
+    refreshCaptureUI(status);
 
     if (!status) {
       setRoute('no media on this page', 'idle');
+      return;
+    }
+    if (status.captureMode) {
+      setRoute('capture mode', 'good');
       return;
     }
     if (status.diag?.skippedDrm > 0) {
@@ -240,6 +247,83 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
   recoverBtn.addEventListener('click', async () => {
     if (!activeTabId) return;
     await chrome.runtime.sendMessage({ type: 'CLEAR_ALL_OVERRIDES' }).catch(() => {});
+    chrome.tabs.reload(activeTabId);
+    window.close();
+  });
+
+  // ── Capture mode ───────────────────────────────────────────────────────────
+  // Fallback engine for sites the browser will not let us read normally. Opt-in
+  // per site and never automatic, so sites that work today are untouched.
+
+  async function refreshCaptureUI(status) {
+    const info = await chrome.runtime
+      .sendMessage({ type: 'GET_CAPTURE_INFO', tabId: activeTabId })
+      .catch(() => null);
+    if (!info?.host) { captureBtn.hidden = true; captureNote.hidden = true; return; }
+
+    if (info.isCaptureHost) {
+      captureBtn.hidden = false;
+      captureNote.hidden = false;
+      if (info.capturing) {
+        captureBtn.textContent = '⚡  Capture Mode On — Turn Off';
+        captureNote.textContent = `Processing ${info.host} by capturing tab audio.`;
+      } else {
+        captureBtn.textContent = '⚡  Start Capture';
+        captureNote.textContent = 'Capture mode is on for this site but not running. Click to start.';
+      }
+      return;
+    }
+
+    // Only offer it where the normal engine actually failed.
+    const blocked = status?.diag?.silentBlocked > 0 || status?.diag?.hookThrew > 0;
+    captureBtn.hidden = !blocked;
+    captureNote.hidden = !blocked;
+    if (blocked) {
+      captureBtn.textContent = '⚡  Try Capture Mode';
+      captureNote.textContent = 'Processes this tab\'s audio output instead. Needs one permission and a page reload.';
+    }
+  }
+
+  captureBtn.addEventListener('click', async () => {
+    if (!activeTabId) return;
+    const info = await chrome.runtime
+      .sendMessage({ type: 'GET_CAPTURE_INFO', tabId: activeTabId })
+      .catch(() => null);
+    if (!info?.host) return;
+
+    // Already on: either start the engine, or switch the site back to normal.
+    if (info.isCaptureHost) {
+      if (info.capturing) {
+        await chrome.runtime.sendMessage({
+          type: 'SET_CAPTURE_HOST', tabId: activeTabId, enabled: false
+        }).catch(() => {});
+        chrome.tabs.reload(activeTabId);
+        window.close();
+      } else {
+        const res = await chrome.runtime
+          .sendMessage({ type: 'START_CAPTURE_NOW', tabId: activeTabId })
+          .catch(() => null);
+        if (!res?.ok) captureNote.textContent = `Could not start: ${res?.error ?? 'unknown error'}`;
+        else refreshCaptureUI(null);
+      }
+      return;
+    }
+
+    // tabCapture is an optional permission so it stays off the install prompt.
+    // Chrome asks for it here, the first time it is actually needed.
+    const granted = await chrome.permissions
+      .request({ permissions: ['tabCapture'] })
+      .catch(() => false);
+    if (!granted) {
+      captureNote.textContent = 'Permission declined — capture mode needs it to read this tab\'s audio.';
+      return;
+    }
+
+    await chrome.runtime.sendMessage({
+      type: 'SET_CAPTURE_HOST', tabId: activeTabId, enabled: true
+    }).catch(() => {});
+    // Reload is required: the dead hook on the current page would otherwise
+    // still be zeroing the audio that capture is trying to read.
     chrome.tabs.reload(activeTabId);
     window.close();
   });

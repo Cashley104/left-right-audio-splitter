@@ -5,7 +5,11 @@
   "description": "Split audio between left and right ears, or fix videos that only play in one ear. Per-tab control, works on any site.",
   "permissions": [
     "storage",
-    "system.display"
+    "system.display",
+    "offscreen"
+  ],
+  "optional_permissions": [
+    "tabCapture"
   ],
   "host_permissions": ["<all_urls>"],
   "background": {

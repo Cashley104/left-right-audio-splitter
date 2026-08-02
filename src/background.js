@@ -153,9 +153,82 @@ chrome.windows.onBoundsChanged.addListener(() => {
 // Clean up when tab closes
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabState.delete(tabId);
+  tabHosts.delete(tabId);
   persist();
   syncTracking();
+  // Never leave the offscreen document holding the audio device for a tab
+  // that no longer exists.
+  if (capturingTabId === tabId) stopCapture();
 });
+
+// ─── Capture mode ───────────────────────────────────────────────────────────
+// For sites where the normal element hook comes back silent — media served
+// cross-origin without CORS headers, which the browser will not let Web Audio
+// read. tabCapture taps the tab's mixed output instead, where there is no
+// resource to be denied.
+//
+// Strictly opt-in per host, and never automatic. A site the user has not
+// explicitly switched over behaves exactly as it does today, so this cannot
+// regress anything that currently works.
+
+let captureHosts = new Set();
+let capturingTabId = null;
+const tabHosts = new Map(); // tabId → hostname, learned from FRAME_READY
+
+const captureReady = chrome.storage.local.get('captureHosts')
+  .then(({ captureHosts: saved }) => { if (Array.isArray(saved)) captureHosts = new Set(saved); })
+  .catch(() => {});
+
+function saveCaptureHosts() {
+  chrome.storage.local.set({ captureHosts: [...captureHosts] }).catch(() => {});
+}
+
+async function ensureOffscreen() {
+  if (await chrome.offscreen.hasDocument?.()) return;
+  await chrome.offscreen.createDocument({
+    url: 'src/offscreen.html',
+    reasons: ['USER_MEDIA'],
+    justification: 'Holds the audio graph that processes captured tab audio.'
+  });
+}
+
+async function startCapture(tabId) {
+  // getMediaStreamId can reject without a recent user gesture on the tab, so
+  // failures here are expected and surfaced rather than swallowed.
+  await ensureOffscreen();
+  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+  const pan = await panForTab(tabId);
+  const res = await chrome.runtime.sendMessage({
+    target: 'offscreen',
+    type: 'CAPTURE_START',
+    streamId,
+    tabId,
+    state: { ...getState(tabId), pan }
+  });
+  if (!res?.ok) throw new Error(res?.error ?? 'capture failed to start');
+  capturingTabId = tabId;
+  return true;
+}
+
+async function stopCapture() {
+  try {
+    await chrome.runtime.sendMessage({ target: 'offscreen', type: 'CAPTURE_STOP' });
+  } catch (e) {}
+  try { await chrome.offscreen.closeDocument(); } catch (e) {}
+  capturingTabId = null;
+}
+
+// Keep the capture engine's settings in step with the element engine's.
+function pushCaptureState(tabId) {
+  if (capturingTabId !== tabId) return;
+  panForTab(tabId).then((pan) => {
+    chrome.runtime.sendMessage({
+      target: 'offscreen',
+      type: 'CAPTURE_STATE',
+      state: { ...getState(tabId), pan }
+    }).catch(() => {});
+  });
+}
 
 // Push authoritative state to every frame in a tab.
 function broadcast(tabId) {
@@ -167,6 +240,8 @@ function broadcast(tabId) {
     panOverride: s.panOverride,
     volume: s.volume
   }).catch(() => {});
+  // Whichever engine is running for this tab, keep it in step.
+  pushCaptureState(tabId);
 }
 
 // Current snap pan for whichever window holds this tab.
@@ -189,11 +264,60 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'FRAME_READY') {
     const tabId = sender.tab?.id;
     if (!tabId) { sendResponse(null); return true; }
-    restored
+    if (msg.host && sender.frameId === 0) tabHosts.set(tabId, msg.host);
+    Promise.all([restored, captureReady])
       .then(() => panForTab(tabId))
-      .then((pan) => sendResponse({ ...getState(tabId), pan }))
+      .then((pan) => {
+        const useCapture = !!msg.host && captureHosts.has(msg.host);
+        // Tell the frame to stand down if this host runs in capture mode, so
+        // it never takes the irreversible hook that would zero the tab audio
+        // before capture can read it.
+        sendResponse({ ...getState(tabId), pan, captureMode: useCapture });
+        if (useCapture && capturingTabId !== tabId) {
+          startCapture(tabId).catch(() => {}); // popup offers a manual retry
+        }
+      })
       .catch(() => sendResponse(null));
     return true; // async response
+  }
+
+  if (msg.type === 'GET_CAPTURE_INFO') {
+    captureReady.then(() => {
+      const host = tabHosts.get(msg.tabId) ?? null;
+      sendResponse({
+        host,
+        isCaptureHost: !!host && captureHosts.has(host),
+        capturing: capturingTabId === msg.tabId
+      });
+    }).catch(() => sendResponse(null));
+    return true;
+  }
+
+  if (msg.type === 'SET_CAPTURE_HOST') {
+    captureReady.then(async () => {
+      const host = tabHosts.get(msg.tabId);
+      if (!host) { sendResponse({ ok: false, error: 'unknown host' }); return; }
+      if (msg.enabled) captureHosts.add(host);
+      else captureHosts.delete(host);
+      saveCaptureHosts();
+      if (!msg.enabled && capturingTabId === msg.tabId) await stopCapture();
+      sendResponse({ ok: true, host, enabled: msg.enabled });
+    }).catch((e) => sendResponse({ ok: false, error: String(e?.message ?? e) }));
+    return true;
+  }
+
+  // Manual start — runs inside a popup click, which supplies the user gesture
+  // getMediaStreamId can require.
+  if (msg.type === 'START_CAPTURE_NOW') {
+    startCapture(msg.tabId)
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e?.message ?? e) }));
+    return true;
+  }
+
+  if (msg.type === 'CAPTURE_ENDED') {
+    capturingTabId = null;
+    return;
   }
 
   if (msg.type === 'GET_STATE') {
