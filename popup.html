@@ -211,6 +211,93 @@
       color: var(--off);
     }
 
+    /* ── Route status ──
+       Reports what the audio engine is actually doing, which is not the same
+       thing as what the power toggle says. */
+    .route-status {
+      font-size: 10px;
+      letter-spacing: 0.06em;
+      text-align: center;
+      min-height: 13px;
+      transition: color 0.2s ease;
+    }
+
+    .route-status.good { color: var(--on); }
+    .route-status.warn { color: #f7c46a; }
+    .route-status.bad  { color: var(--off); }
+    .route-status.idle { color: var(--muted); }
+
+    /* ── Volume ── */
+    .vol-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
+      padding: 2px 2px 0;
+    }
+
+    .vol-row label {
+      font-size: 10px;
+      color: #a0a0bc;
+      letter-spacing: 0.06em;
+      flex-shrink: 0;
+    }
+
+    .vol-row output {
+      font-size: 10px;
+      color: var(--text);
+      width: 34px;
+      text-align: right;
+      flex-shrink: 0;
+    }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      flex: 1;
+      height: 3px;
+      border-radius: 2px;
+      background: var(--border);
+      outline: none;
+      cursor: pointer;
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent-glow);
+      cursor: pointer;
+    }
+
+    /* ── Footer ── */
+    .footer {
+      border-top: 1px solid var(--border);
+      padding: 10px 20px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .privacy-note {
+      font-size: 9px;
+      color: var(--muted);
+      line-height: 1.45;
+      letter-spacing: 0.03em;
+    }
+
+    .footer a {
+      font-size: 9px;
+      color: #7c6af7;
+      text-decoration: none;
+      letter-spacing: 0.06em;
+    }
+
+    .footer a:hover { text-decoration: underline; }
+
   </style>
 </head>
 <body>
@@ -244,6 +331,8 @@
       </svg>
     </button>
     <div class="status-text off" id="statusText">INACTIVE</div>
+    <!-- What the audio engine is really doing, as opposed to what the toggle says -->
+    <div class="route-status idle" id="routeStatus">checking…</div>
   </div>
 
   <div class="tab-controls">
@@ -258,8 +347,26 @@
       <button class="ctrl-btn ear-btn" id="rightEarBtn">Right Ear ►</button>
     </div>
 
+    <!-- Cross L and R — for reversed masters or headphones worn backwards -->
+    <button class="ctrl-btn swap-btn" id="swapBtn">⇄  Swap Left / Right</button>
+
+    <!-- Output trim, stacks on top of the page's own volume -->
+    <div class="vol-row">
+      <label for="volSlider">VOL</label>
+      <input type="range" id="volSlider" min="0" max="200" step="5" value="100">
+      <output id="volValue">100%</output>
+    </div>
+
     <!-- Reset all overrides on every open tab at once -->
     <button class="ctrl-btn clear-btn" id="clearAllBtn">✕  Clear All Tabs</button>
+  </div>
+
+  <div class="footer">
+    <div class="privacy-note">
+      All processing happens on your device. No audio, browsing history, or
+      personal data is collected, stored, or sent anywhere.
+    </div>
+    <a href="#" id="feedbackLink">Report a broken site →</a>
   </div>
 
   <script src="src/popup.js"></script>

@@ -15,6 +15,27 @@
     height: window.screen.height
   }).catch(() => {});
 
+  // Ask the background for this tab's current state. A full page load destroys
+  // the content script but not the user's per-tab settings, so without this the
+  // extension came back up switched off and the user had to re-enable it after
+  // every navigation.
+  chrome.runtime.sendMessage({ type: 'FRAME_READY' })
+    .then((state) => { if (state) applyTabState(state); })
+    .catch(() => {});
+
+  function applyTabState(s) {
+    monoFixActive = !!s.monoFix;
+    swapActive    = !!s.swap;
+    panOverride   = s.panOverride ?? null;
+    userVolume    = s.volume ?? 1;
+    enabled       = !!s.enabled;
+    currentPan    = s.pan ?? 0;
+    if (monoFixActive || swapActive || panOverride !== null || enabled) {
+      activateHooked();
+      for (const el of observedElements) rebuildGraph(el);
+    }
+  }
+
   // ─── State ───────────────────────────────────────────────────────────────
   let currentPan = 0;
   let enabled = false;
@@ -24,17 +45,35 @@
   let sharedCtx = null;
 
   // Track all active media elements and their audio graph nodes
-  const mediaNodes = new WeakMap(); // HTMLMediaElement → { source, panner, gain[, splitter, monoGain, merger] }
+  const mediaNodes = new WeakMap(); // HTMLMediaElement → { source, panner, gain[, upmix, splitter, monoGain, merger] }
   const observedElements = new Set();
+
+  // Elements that want to be hooked but can't be yet, because the AudioContext
+  // is still suspended. createMediaElementSource() is irreversible — calling it
+  // against a suspended context permanently routes the element into a graph
+  // that isn't rendering, i.e. total silence with no way back but a reload.
+  // These are drained by flushPending() the moment the context reaches 'running'.
+  const pendingElements = new Set();
 
   // ─── Override State ───────────────────────────────────────────────────────
   let monoFixActive = false; // downmix both channels → both ears (fixes one-ear audio)
   let panOverride = null;    // manual lock: null = use spatial, -1/1 = forced ear
+  let swapActive = false;    // swap left and right channels
+  let userVolume = 1;        // 0..2 output trim from the popup slider
+
+  // ─── Diagnostics ──────────────────────────────────────────────────────────
+  // Every failure path used to be a silent catch, which made it impossible to
+  // find out which sites break. These counters are local-only and are read by
+  // the popup to show real status.
+  const diag = { hooked: 0, pending: 0, hookThrew: 0, skippedStream: 0 };
 
   // ─── Audio Context ────────────────────────────────────────────────────────
   function getContext() {
     if (!sharedCtx || sharedCtx.state === 'closed') {
       sharedCtx = new AudioContext();
+      // Drain the pending queue as soon as the context is allowed to run.
+      // Synchronous — no async gap, so no user gesture is lost.
+      sharedCtx.addEventListener('statechange', flushPending);
     }
     if (sharedCtx.state === 'suspended') {
       sharedCtx.resume().catch(() => {});
@@ -42,35 +81,83 @@
     return sharedCtx;
   }
 
+  // A real page gesture is the only thing that reliably lifts Chrome's autoplay
+  // block. The popup is a separate document, so clicking it grants the page no
+  // activation at all — that is why hooking used to work only after a reload.
+  function nudgeContext() {
+    if (sharedCtx && sharedCtx.state === 'suspended') {
+      sharedCtx.resume().catch(() => {});
+    }
+    flushPending();
+  }
+
+  for (const evt of ['pointerdown', 'keydown', 'touchstart']) {
+    document.addEventListener(evt, nudgeContext, { capture: true, passive: true });
+  }
+
+  // Hook everything that was waiting on a runnable context.
+  function flushPending() {
+    if (!sharedCtx || sharedCtx.state !== 'running') return;
+    for (const el of [...pendingElements]) {
+      pendingElements.delete(el);
+      createPannerForElement(el);
+    }
+    diag.pending = pendingElements.size;
+  }
+
   // ─── Panner Node Setup ───────────────────────────────────────────────────
   function createPannerForElement(el) {
     if (mediaNodes.has(el)) return;
 
+    // Live MediaStreams (getUserMedia / WebRTC — Meet, Discord, Zoom) must go
+    // through createMediaStreamSource. Feeding them to createMediaElementSource
+    // silences them in Chrome, irreversibly. Leave them alone.
+    if (el.srcObject) {
+      diag.skippedStream++;
+      return;
+    }
+
+    const ctx = getContext();
+
+    // Never call the irreversible hook against a context that isn't rendering.
+    // Queue instead; flushPending() picks it up on statechange or first gesture.
+    if (ctx.state !== 'running') {
+      pendingElements.add(el);
+      diag.pending = pendingElements.size;
+      return;
+    }
+
+    let source = null;
     try {
-      const ctx = getContext();
-
-      // Use stereo panner for L/R (simpler, more compatible)
+      // Neither of these can meaningfully fail — build them before the
+      // irreversible call so there is less to go wrong after it.
       const stereoPanner = ctx.createStereoPanner();
-
-      // Use a gain node as the output stage (allows mute on disable)
       const gainNode = ctx.createGain();
       gainNode.gain.value = 1;
 
-      // Create media element source
-      const source = ctx.createMediaElementSource(el);
+      // ⚠ Irreversible from this line on: the element's audio now belongs to
+      // the graph and cannot be handed back without a page reload.
+      source = ctx.createMediaElementSource(el);
 
-      // Route: source → stereoPanner → gain → destination
-      source.connect(stereoPanner);
-      stereoPanner.connect(gainNode);
-      gainNode.connect(ctx.destination);
-
+      // Register BEFORE wiring. If a connect() throws, the element is still in
+      // mediaNodes, so rebuildGraph() can recover it instead of it being
+      // stranded — silent and unreachable — outside the map forever.
       mediaNodes.set(el, { source, panner: stereoPanner, gain: gainNode });
+      diag.hooked++;
 
-      // Build the right graph for current mode (may insert mono fix nodes)
+      // Build the right graph for current mode (may insert mono/swap nodes)
       rebuildGraph(el);
 
     } catch (err) {
-      // Already connected or cross-origin — skip
+      diag.hookThrew++;
+      // If the source exists, its audio is already diverted. Getting it
+      // straight to the speakers matters more than any effect we wanted.
+      if (source) {
+        try {
+          source.disconnect();
+          source.connect(ctx.destination);
+        } catch (e) {}
+      }
     }
   }
 
@@ -87,32 +174,54 @@
 
     // Tear down all current connections
     try { source.disconnect(); } catch (e) {}
+    if (nodes.upmix)    { try { nodes.upmix.disconnect(); } catch (e) {} }
     if (nodes.splitter) {
       try { nodes.splitter.disconnect(); } catch (e) {}
-      try { nodes.monoGain.disconnect(); } catch (e) {}
+      try { nodes.monoGain?.disconnect(); } catch (e) {}
       try { nodes.merger.disconnect(); } catch (e) {}
     }
     try { panner.disconnect(); } catch (e) {}
     try { gain.disconnect(); } catch (e) {}
 
-    if (monoFixActive) {
-      // Downmix: sum L+R at ×0.5 each → single mono signal → both output channels
-      // source → splitter → monoGain(0.5) → merger → panner → gain → destination
+    if (monoFixActive || swapActive) {
+      // ChannelSplitterNode forces channelInterpretation 'discrete', which
+      // ZERO-FILLS the second channel for a mono input rather than duplicating
+      // it. Adaptive streams drop to a mono audio track on a weak connection,
+      // so without this stage the mix below silently loses 6 dB mid-playback.
+      // A 2-channel 'speakers' gain node in front forces a proper mono→stereo
+      // duplication first, making the split correct at any channel count.
+      const upmix = ctx.createGain();
+      upmix.gain.value = 1;
+      upmix.channelCount = 2;
+      upmix.channelCountMode = 'explicit';
+      upmix.channelInterpretation = 'speakers';
+
       const splitter = ctx.createChannelSplitter(2);
-      const monoGain = ctx.createGain();
-      monoGain.gain.value = 0.5; // prevents clipping when L and R are both loud
       const merger = ctx.createChannelMerger(2);
 
-      source.connect(splitter);
-      splitter.connect(monoGain, 0); // L → mono mix
-      splitter.connect(monoGain, 1); // R → mono mix
-      monoGain.connect(merger, 0, 0); // mono → L output
-      monoGain.connect(merger, 0, 1); // mono → R output
+      source.connect(upmix);
+      upmix.connect(splitter);
+
+      let monoGain = null;
+      if (monoFixActive) {
+        // Downmix: sum L+R at ×0.5 each → one mono signal → both output channels
+        monoGain = ctx.createGain();
+        monoGain.gain.value = 0.5; // prevents clipping when L and R are both loud
+        splitter.connect(monoGain, 0);  // L → mono mix
+        splitter.connect(monoGain, 1);  // R → mono mix
+        monoGain.connect(merger, 0, 0); // mono → L output
+        monoGain.connect(merger, 0, 1); // mono → R output
+      } else {
+        // Swap: cross the channels straight through
+        splitter.connect(merger, 0, 1); // L → R output
+        splitter.connect(merger, 1, 0); // R → L output
+      }
+
       merger.connect(panner);
       panner.connect(gain);
       gain.connect(ctx.destination);
 
-      mediaNodes.set(el, { source, panner, gain, splitter, monoGain, merger });
+      mediaNodes.set(el, { source, panner, gain, upmix, splitter, monoGain, merger });
     } else {
       // Normal path
       source.connect(panner);
@@ -137,17 +246,29 @@
     const now = ctx.currentTime;
     const smoothing = 0.08;
 
+    let targetPan;
     if (panOverride !== null) {
-      // Manual ear lock — ignore spatial engine entirely
-      panner.pan.setTargetAtTime(panOverride, now, smoothing);
-      gain.gain.setTargetAtTime(1, now, smoothing);
+      targetPan = panOverride; // manual ear lock — ignore spatial engine entirely
     } else if (enabled) {
-      panner.pan.setTargetAtTime(currentPan, now, smoothing);
-      gain.gain.setTargetAtTime(1, now, smoothing);
+      targetPan = currentPan;
     } else {
-      panner.pan.setTargetAtTime(0, now, smoothing);
-      gain.gain.setTargetAtTime(1, now, smoothing);
+      targetPan = 0;
     }
+
+    panner.pan.setTargetAtTime(targetPan, now, smoothing);
+    gain.gain.setTargetAtTime(userVolume * panCompensation(targetPan), now, smoothing);
+  }
+
+  // StereoPannerNode sums both input channels at UNITY gain when panned hard:
+  // at pan -1 the spec gives outputL = inputL + inputR, outputR = 0. On loud
+  // stereo content that overshoots 1.0 and hard-clips at the destination —
+  // audible distortion in exactly the mode this extension exists for.
+  // Back off ~3.5 dB at full pan to leave headroom for the sum.
+  // Skipped when mono fix is on: its 0.5 downmix already provides the headroom,
+  // and the two together would land at unity anyway.
+  function panCompensation(pan) {
+    if (monoFixActive) return 1;
+    return 1 / (1 + 0.5 * Math.abs(pan));
   }
 
   function applyToAll() {
@@ -175,10 +296,14 @@
     observedElements.add(el);
 
     // Create the audio graph inside the `play` event handler.
-    // `play` fires on user gesture BEFORE audio actually flows (that's `playing`),
-    // so createMediaElementSource() runs pre-stream — no mid-stream interruption.
-    // Creating AudioContext here also satisfies Chrome's autoplay policy since
-    // we're inside a user gesture context.
+    // `play` fires BEFORE audio actually flows (that's `playing`), so
+    // createMediaElementSource() runs pre-stream — no mid-stream interruption.
+    //
+    // Note: a `play` event is NOT a user gesture. If playback started without
+    // one (autoplay, or Chrome's media engagement heuristic) the context stays
+    // suspended, and createPannerForElement will queue the element rather than
+    // burn the irreversible hook on a context that cannot render. Must stay
+    // synchronous — an async gap here loses the gesture when there IS one.
     const tryCreate = () => {
       if (!hooked) return;
       if (sharedCtx?.state === 'suspended') sharedCtx.resume().catch(() => {});
@@ -192,8 +317,18 @@
     if (!el.paused && !el.ended) tryCreate();
   }
 
-  // Scan for existing elements
+  // Scan for existing elements, and drop references to elements the page has
+  // thrown away. observedElements is a strong Set — without this, every media
+  // element a player discards is retained for the life of the tab. Players
+  // rebuild their element on fatal network errors, so a bad connection used to
+  // leak steadily. Re-attached elements simply get picked up again by hookElement.
   function scanPage() {
+    for (const el of observedElements) {
+      if (!el.isConnected) {
+        observedElements.delete(el);
+        pendingElements.delete(el);
+      }
+    }
     document.querySelectorAll('video, audio').forEach(hookElement);
   }
 
@@ -223,46 +358,58 @@
   // ─── Message Handler ──────────────────────────────────────────────────────
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'SPATIAL_UPDATE') {
+      const panChanged = currentPan !== (msg.pan ?? 0) || enabled !== msg.enabled;
       enabled = msg.enabled;
       currentPan = msg.pan ?? 0;
       if (msg.enabled) activateHooked();
-      scanPage();
-      if (panOverride === null) applyToAll(); // skip if manually overridden
+      // Only re-scan when something actually changed. This used to run a full
+      // querySelectorAll in every frame on every poll tick.
+      if (panChanged) {
+        scanPage();
+        if (panOverride === null) applyToAll(); // skip if manually overridden
+      }
       return;
     }
 
-    if (msg.type === 'MONO_FIX_TOGGLE') {
-      activateHooked();
-      monoFixActive = !monoFixActive;
-      for (const el of observedElements) rebuildGraph(el);
-      sendResponse({ monoFix: monoFixActive });
-      return true;
-    }
+    // Authoritative state push from the background, which owns per-tab state.
+    // Frames are pure receivers: with all_frames:true a page can hold dozens of
+    // content scripts, and letting each one toggle its own copy meant they
+    // drifted out of sync and the popup showed whichever frame answered first.
+    if (msg.type === 'SET_TAB_STATE') {
+      // Only take the irreversible hook once the user actually wants an effect.
+      // A plain state sync (e.g. the popup opening) must not silently route
+      // every media element on the page through Web Audio for nothing.
+      if (msg.monoFix || msg.swap || msg.panOverride !== null || msg.volume !== 1) {
+        activateHooked();
+      }
 
-    if (msg.type === 'SET_PAN_OVERRIDE') {
-      activateHooked();
-      // Tapping the active button again clears the override
-      panOverride = (panOverride === msg.pan) ? null : msg.pan;
-      applyToAll();
-      sendResponse({ panOverride });
-      return true;
-    }
+      const graphChanged = monoFixActive !== msg.monoFix || swapActive !== msg.swap;
+      monoFixActive = msg.monoFix;
+      swapActive    = msg.swap;
+      panOverride   = msg.panOverride;
+      userVolume    = msg.volume;
 
-    if (msg.type === 'GET_TAB_STATE') {
-      sendResponse({ monoFix: monoFixActive, panOverride });
-      return true;
-    }
-
-    if (msg.type === 'CLEAR_ALL_OVERRIDES') {
-      const wasMonoFix = monoFixActive;
-      monoFixActive = false;
-      panOverride = null;
-      if (wasMonoFix) {
+      if (graphChanged) {
         for (const el of observedElements) rebuildGraph(el);
       } else {
         applyToAll();
       }
       return;
+    }
+
+    if (msg.type === 'GET_TAB_STATE') {
+      // Reports what this frame is actually doing, not just what was requested.
+      // The popup uses this to tell "on" apart from "on but silently blocked".
+      sendResponse({
+        monoFix: monoFixActive,
+        panOverride,
+        swap: swapActive,
+        volume: userVolume,
+        diag: { ...diag, pending: pendingElements.size, observed: observedElements.size },
+        contextState: sharedCtx ? sharedCtx.state : 'none',
+        host: location.hostname
+      });
+      return true;
     }
   });
 

@@ -1,10 +1,53 @@
 // background.js — Service Worker
 // Tracks window positions and broadcasts spatial data to content scripts
 
-const tabEnabled = new Map(); // tabId → boolean (per-tab power state)
+// Per-tab state. The background is the single owner: with all_frames:true a
+// page can host many content scripts, and when each kept its own copy they
+// drifted apart and the popup reported whichever frame happened to answer first.
+const tabState = new Map(); // tabId → { enabled, monoFix, swap, panOverride, volume }
+
+const DEFAULT_STATE = { enabled: false, monoFix: false, swap: false, panOverride: null, volume: 1 };
+
 let screenWidth = 1920;
 let screenHeight = 1080;
 let trackingInterval = null;
+
+function getState(tabId) {
+  return tabState.get(tabId) ?? { ...DEFAULT_STATE };
+}
+
+function isDefault(s) {
+  return !s.enabled && !s.monoFix && !s.swap && s.panOverride === null && s.volume === 1;
+}
+
+function setState(tabId, patch) {
+  const next = { ...getState(tabId), ...patch };
+  if (isDefault(next)) tabState.delete(tabId);
+  else tabState.set(tabId, next);
+  persist();
+  return next;
+}
+
+// An MV3 service worker is terminated after ~30s idle, taking every in-memory
+// Map with it — which silently reset each tab's settings mid-session. Mirror
+// into session storage so a restarted worker comes back with state intact.
+let persistTimer = null;
+function persist() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    chrome.storage.session.set({ tabState: [...tabState] }).catch(() => {});
+  }, 200);
+}
+
+const restored = chrome.storage.session.get('tabState')
+  .then(({ tabState: saved }) => {
+    if (!saved) return;
+    for (const [tabId, s] of saved) {
+      if (!tabState.has(tabId)) tabState.set(tabId, s);
+    }
+    syncTracking();
+  })
+  .catch(() => {});
 
 // Get screen dimensions on startup
 async function refreshScreenSize() {
@@ -63,7 +106,7 @@ async function updateAllWindows() {
         chrome.tabs.sendMessage(tab.id, {
           type: 'SPATIAL_UPDATE',
           pan: spatial.pan,
-          enabled: tabEnabled.get(tab.id) ?? false
+          enabled: getState(tab.id).enabled
         }).catch(() => {});
       }
     }
@@ -75,7 +118,12 @@ async function updateAllWindows() {
 function startTracking() {
   if (trackingInterval) return;
   updateAllWindows();
-  trackingInterval = setInterval(updateAllWindows, 150); // ~7fps position updates
+  // Snap detection is driven by windows.onBoundsChanged, which fires on every
+  // move and resize. This interval is only a safety net for the rare case that
+  // event is missed. It used to run at 150ms, which meant chrome.windows.getAll
+  // plus a full querySelectorAll in every frame roughly seven times a second —
+  // real CPU cost on weak machines, and worse audio underruns as a result.
+  trackingInterval = setInterval(updateAllWindows, 2000);
 }
 
 function stopTracking() {
@@ -86,70 +134,138 @@ function stopTracking() {
 }
 
 function syncTracking() {
-  const anyEnabled = [...tabEnabled.values()].some(Boolean);
+  const anyEnabled = [...tabState.values()].some(s => s.enabled);
   if (anyEnabled) startTracking();
   else stopTracking();
 }
 
 // Listen for window move/resize events for immediate response
 chrome.windows.onBoundsChanged.addListener(() => {
-  if ([...tabEnabled.values()].some(Boolean)) updateAllWindows();
+  if ([...tabState.values()].some(s => s.enabled)) updateAllWindows();
 });
 
-// Clear tab state when it navigates (reload = starts off)
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === 'loading') {
-    tabEnabled.delete(tabId);
-    syncTracking();
-  }
-});
+// State deliberately survives navigation. It used to be cleared on
+// status === 'loading', which SPAs fire on soft navigation — so switching to
+// the next video silently turned the extension off and the user had to
+// re-enable it, which read as "it only works after a reload". Content scripts
+// re-request state via FRAME_READY once they come back up.
 
 // Clean up when tab closes
 chrome.tabs.onRemoved.addListener((tabId) => {
-  tabEnabled.delete(tabId);
+  tabState.delete(tabId);
+  persist();
   syncTracking();
 });
 
-// Handle messages from popup
+// Push authoritative state to every frame in a tab.
+function broadcast(tabId) {
+  const s = getState(tabId);
+  chrome.tabs.sendMessage(tabId, {
+    type: 'SET_TAB_STATE',
+    monoFix: s.monoFix,
+    swap: s.swap,
+    panOverride: s.panOverride,
+    volume: s.volume
+  }).catch(() => {});
+}
+
+// Current snap pan for whichever window holds this tab.
+async function panForTab(tabId) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const win = await chrome.windows.get(tab.windowId);
+    return computeSpatial({
+      left: win.left ?? 0, top: win.top ?? 0,
+      width: win.width ?? 1280, height: win.height ?? 720
+    }).pan;
+  } catch (e) {
+    return 0;
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // A content script coming back up after navigation — hand back this tab's
+  // settings so it can restore itself instead of silently starting from off.
+  if (msg.type === 'FRAME_READY') {
+    const tabId = sender.tab?.id;
+    if (!tabId) { sendResponse(null); return true; }
+    restored
+      .then(() => panForTab(tabId))
+      .then((pan) => sendResponse({ ...getState(tabId), pan }))
+      .catch(() => sendResponse(null));
+    return true; // async response
+  }
+
   if (msg.type === 'GET_STATE') {
-    sendResponse({
-      enabled: tabEnabled.get(msg.tabId) ?? false,
-      screenWidth,
-      screenHeight
-    });
+    restored.then(() => {
+      sendResponse({ ...getState(msg.tabId), screenWidth, screenHeight });
+    }).catch(() => sendResponse({ ...DEFAULT_STATE, screenWidth, screenHeight }));
     return true;
   }
 
   if (msg.type === 'SET_ENABLED') {
-    if (msg.enabled) {
-      tabEnabled.set(msg.tabId, true);
-    } else {
-      tabEnabled.delete(msg.tabId);
-      // Immediately notify this tab so audio resets without waiting for interval
+    setState(msg.tabId, { enabled: msg.enabled });
+    if (!msg.enabled) {
+      // Reset audio immediately rather than waiting for the next poll
       chrome.tabs.sendMessage(msg.tabId, {
-        type: 'SPATIAL_UPDATE',
-        pan: 0,
-        enabled: false
+        type: 'SPATIAL_UPDATE', pan: 0, enabled: false
       }).catch(() => {});
     }
     syncTracking();
+    updateAllWindows();
     sendResponse({ ok: true });
+    return true;
+  }
+
+  // ── Per-tab audio controls. Toggle logic lives here, not in the frames. ──
+
+  if (msg.type === 'MONO_FIX_TOGGLE') {
+    const s = setState(msg.tabId, { monoFix: !getState(msg.tabId).monoFix });
+    broadcast(msg.tabId);
+    sendResponse(s);
+    return true;
+  }
+
+  if (msg.type === 'SET_PAN_OVERRIDE') {
+    const cur = getState(msg.tabId).panOverride;
+    // Tapping the active button again clears the override
+    const s = setState(msg.tabId, { panOverride: cur === msg.pan ? null : msg.pan });
+    broadcast(msg.tabId);
+    sendResponse(s);
+    return true;
+  }
+
+  if (msg.type === 'SWAP_TOGGLE') {
+    const s = setState(msg.tabId, { swap: !getState(msg.tabId).swap });
+    broadcast(msg.tabId);
+    sendResponse(s);
+    return true;
+  }
+
+  if (msg.type === 'SET_VOLUME') {
+    const s = setState(msg.tabId, { volume: msg.volume });
+    broadcast(msg.tabId);
+    sendResponse(s);
     return true;
   }
 
   if (msg.type === 'SCREEN_SIZE') {
     if (msg.width > 0) screenWidth = msg.width;
     if (msg.height > 0) screenHeight = msg.height;
+    return;
   }
 
   if (msg.type === 'CLEAR_ALL_OVERRIDES') {
-    chrome.tabs.query({}, (tabs) => {
-      for (const tab of tabs) {
-        if (!tab.id) continue;
-        chrome.tabs.sendMessage(tab.id, { type: 'CLEAR_ALL_OVERRIDES' }).catch(() => {});
-      }
-    });
+    const ids = [...tabState.keys()];
+    tabState.clear();
+    persist();
+    syncTracking();
+    for (const tabId of ids) {
+      broadcast(tabId);
+      chrome.tabs.sendMessage(tabId, {
+        type: 'SPATIAL_UPDATE', pan: 0, enabled: false
+      }).catch(() => {});
+    }
     sendResponse({ ok: true });
     return true;
   }
