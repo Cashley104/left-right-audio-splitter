@@ -135,7 +135,12 @@
     // Live MediaStreams (getUserMedia / WebRTC — Meet, Discord, Zoom) must go
     // through createMediaStreamSource. Feeding them to createMediaElementSource
     // silences them in Chrome, irreversibly. Leave them alone.
-    if (el.srcObject) {
+    //
+    // Test the TYPE, not just the presence of srcObject. Streaming players
+    // attach a MediaSource / MediaSourceHandle there for MSE playback, and
+    // those hook perfectly well — skipping everything with an srcObject took
+    // out Twitch and every other MSE player that assigns it that way.
+    if (typeof MediaStream !== 'undefined' && el.srcObject instanceof MediaStream) {
       diag.skippedStream++;
       return;
     }
@@ -278,8 +283,12 @@
       targetPan = 0;
     }
 
+    const targetGain = userVolume * panCompensation(targetPan);
+
     panner.pan.setTargetAtTime(targetPan, now, smoothing);
-    gain.gain.setTargetAtTime(userVolume * panCompensation(targetPan), now, smoothing);
+    // Never let a bad value reach the graph — a NaN here silences the element
+    // permanently, which is the single worst failure this extension can produce.
+    gain.gain.setTargetAtTime(Number.isFinite(targetGain) ? targetGain : 1, now, smoothing);
   }
 
   // StereoPannerNode sums both input channels at UNITY gain when panned hard:
@@ -381,16 +390,15 @@
   // ─── Message Handler ──────────────────────────────────────────────────────
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'SPATIAL_UPDATE') {
-      const panChanged = currentPan !== (msg.pan ?? 0) || enabled !== msg.enabled;
       enabled = msg.enabled;
       currentPan = msg.pan ?? 0;
       if (msg.enabled) activateHooked();
-      // Only re-scan when something actually changed. This used to run a full
-      // querySelectorAll in every frame on every poll tick.
-      if (panChanged) {
-        scanPage();
-        if (panOverride === null) applyToAll(); // skip if manually overridden
-      }
+      // Always rescan. The CPU problem was the 150ms poll driving this, and
+      // that is fixed at the source (now 2s + event-driven). Skipping scans
+      // here as well risked missing media the MutationObserver did not catch,
+      // which is a far worse trade than a cheap querySelectorAll.
+      scanPage();
+      if (panOverride === null) applyToAll(); // skip if manually overridden
       return;
     }
 
@@ -407,10 +415,12 @@
       }
 
       const graphChanged = monoFixActive !== msg.monoFix || swapActive !== msg.swap;
-      monoFixActive = msg.monoFix;
-      swapActive    = msg.swap;
-      panOverride   = msg.panOverride;
-      userVolume    = msg.volume;
+      monoFixActive = !!msg.monoFix;
+      swapActive    = !!msg.swap;
+      panOverride   = msg.panOverride ?? null;
+      // Fall back rather than trusting the message: an undefined volume would
+      // reach the gain node as NaN, which throws and kills the audio outright.
+      userVolume    = Number.isFinite(msg.volume) ? msg.volume : 1;
 
       if (graphChanged) {
         for (const el of observedElements) rebuildGraph(el);

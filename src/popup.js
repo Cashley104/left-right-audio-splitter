@@ -207,6 +207,12 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
       setRoute('live call audio — not supported', 'bad');
       return;
     }
+    if (status.diag?.observed > 0 && !status.diag?.hooked && status.contextState === 'running') {
+      // Media is present and the context is fine, but nothing took hold. The
+      // usual cause is cross-origin media the browser will not let us process.
+      setRoute('site blocks audio processing', 'bad');
+      return;
+    }
     if (status.diag?.hooked > 0) {
       setRoute(`routing ${status.diag.hooked} source${status.diag.hooked > 1 ? 's' : ''}`, 'good');
       return;
