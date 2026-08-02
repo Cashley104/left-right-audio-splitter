@@ -65,7 +65,7 @@
   // Every failure path used to be a silent catch, which made it impossible to
   // find out which sites break. These counters are local-only and are read by
   // the popup to show real status.
-  const diag = { hooked: 0, pending: 0, hookThrew: 0, skippedStream: 0 };
+  const diag = { hooked: 0, pending: 0, hookThrew: 0, skippedStream: 0, skippedDrm: 0 };
 
   // ─── Audio Context ────────────────────────────────────────────────────────
   function getContext() {
@@ -105,9 +105,32 @@
     diag.pending = pendingElements.size;
   }
 
+  // ─── DRM platforms ────────────────────────────────────────────────────────
+  // Chrome will not expose Widevine-decrypted audio to Web Audio. On these
+  // sites createMediaElementSource() throws nothing, reports nothing, and
+  // simply outputs silence forever — and it cannot be undone without a reload.
+  // This is a fixed list of platforms where the feature can never work, not a
+  // heuristic and not a CORS detector: nothing here inspects playback or
+  // disables itself based on what it observes.
+  const DRM_HOSTS = [
+    'netflix.com', 'open.spotify.com', 'disneyplus.com', 'primevideo.com',
+    'hulu.com', 'max.com', 'hbomax.com', 'peacocktv.com', 'tv.apple.com',
+    'music.apple.com', 'tidal.com', 'paramountplus.com'
+  ];
+
+  const isDrmHost = DRM_HOSTS.some(
+    (h) => location.hostname === h || location.hostname.endsWith('.' + h)
+  );
+
   // ─── Panner Node Setup ───────────────────────────────────────────────────
   function createPannerForElement(el) {
     if (mediaNodes.has(el)) return;
+
+    // Refuse to burn the irreversible hook where it can only produce silence.
+    if (isDrmHost) {
+      diag.skippedDrm++;
+      return;
+    }
 
     // Live MediaStreams (getUserMedia / WebRTC — Meet, Discord, Zoom) must go
     // through createMediaStreamSource. Feeding them to createMediaElementSource

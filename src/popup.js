@@ -156,7 +156,8 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
       `routed: ${status?.diag?.hooked ?? 0}`,
       `waiting on gesture: ${status?.diag?.pending ?? 0}`,
       `hook errors: ${status?.diag?.hookThrew ?? 0}`,
-      `live streams skipped: ${status?.diag?.skippedStream ?? 0}`
+      `live streams skipped: ${status?.diag?.skippedStream ?? 0}`,
+      `drm skipped: ${status?.diag?.skippedDrm ?? 0}`
     ].join('\n');
     chrome.tabs.create({
       url: `${FEEDBACK_URL}?title=${encodeURIComponent(`[site] ${host}`)}&body=${encodeURIComponent(body)}`
@@ -184,6 +185,10 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
 
     if (!status) {
       setRoute('no media on this page', 'idle');
+      return;
+    }
+    if (status.diag?.skippedDrm > 0) {
+      setRoute('protected content — cannot be split', 'bad');
       return;
     }
     if (status.contextState === 'suspended') {
