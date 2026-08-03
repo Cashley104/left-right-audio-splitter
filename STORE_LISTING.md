@@ -69,8 +69,9 @@ read. No analytics, no tracking, no accounts, and no network requests
 of any kind.
 
 WHERE IT WORKS
-YouTube, Twitch, Reddit, Vimeo, embedded players on news sites and
-blogs, and local video files opened in the browser.
+YouTube, Twitch, Reddit's own videos, embedded players on news sites
+and blogs, and local video files opened in the browser. Most sites
+that play video work — the exceptions are listed below.
 
 WHERE IT DOES NOT — worth reading before you install
 On every site below your audio keeps playing completely normally.
