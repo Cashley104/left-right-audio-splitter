@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ear split test</title>
+<style>
+  body { background:#0a0a0f; color:#e8e8f0; font:13px/1.7 Consolas,monospace;
+         max-width:680px; margin:36px auto; padding:0 20px; }
+  h1 { font-size:15px; letter-spacing:.06em; text-transform:uppercase; color:#a0a0bc;
+       margin:28px 0 10px; }
+  h1:first-child { margin-top:0; }
+  .step { background:#13131a; border:1px solid #1e1e2e; border-radius:8px;
+          padding:16px 18px; margin:14px 0; }
+  .verdict { border-left:3px solid #7c6af7; padding-left:14px; margin:12px 0;
+             color:#a0a0bc; font-size:12px; }
+  .good { color:#5df0a8; } .bad { color:#f05d7c; } .warn { color:#f7c46a; }
+  audio { width:100%; margin-top:10px; }
+  ol { padding-left:20px; } li { margin:6px 0; }
+  code { background:#1e1e2e; padding:1px 5px; border-radius:3px; }
+</style>
+</head>
+<body>
+
+<h1>Step 1 — check your hardware first</h1>
+<div class="step">
+  This tone is on the <b>LEFT channel only</b>. Nothing is in the right channel
+  at all — it is digital silence, before the extension is involved.
+  <b>Turn the extension OFF, reload this page, then play it.</b>
+  <audio id="leftOnly" controls loop></audio>
+  <div class="verdict">
+    <span class="good">Silent in your right ear</span> → your setup is clean, go to Step 2.<br>
+    <span class="bad">You can hear it in your right ear</span> → something outside
+    the browser is mixing your channels, and no extension can fix that. Usual
+    suspects: Windows <b>Spatial sound</b> (Sonic / Dolby Atmos), <b>Mono audio</b>
+    in Accessibility settings, or an "audio enhancement" in your sound driver.
+    Turn those off and retest.
+  </div>
+</div>
+
+<h1>Step 2 — test the splitter</h1>
+<div class="step">
+  Two different tones: a <b>low tone on the left</b>, a <b>high tone on the right</b>.
+  With no extension you should clearly hear one pitch in each ear.
+  <audio id="stereo" controls loop></audio>
+  <ol>
+    <li>Play it. Confirm low-left, high-right.</li>
+    <li>Turn the extension <b>ON</b> and press <code>◄ Left Ear</code>.</li>
+    <li>Listen to your <b>right</b> ear.</li>
+  </ol>
+  <div class="verdict">
+    <span class="good">Both tones in your left ear, right ear completely silent</span>
+    → working correctly.<br>
+    <span class="warn">Both tones in your left ear, but a faint high tone remains
+    in the right</span> → real bleed, and I want to know.<br>
+    <span class="bad">Both ears still roughly as before</span> → the extension
+    never took hold on this page. Check what the popup status line says.
+  </div>
+</div>
+
+<h1>Step 3 — rule out other tabs</h1>
+<div class="step">
+  If Step 2 was clean but normal browsing still sounds like it bleeds, the audio
+  is very likely coming from a <b>different tab or window</b>. The power toggle
+  is <b>per tab</b> — a second video playing anywhere else is unaffected by it
+  and will still play in both ears.
+  <div class="verdict">
+    Close or mute every other tab making noise, then retry the site you were on.
+  </div>
+</div>
+
+<script>
+// Build a WAV in memory so this needs no external files and stays same-origin,
+// which means the extension treats it exactly like any normal page audio.
+function makeWav(leftHz, rightHz, seconds = 4, sr = 48000) {
+  const n = sr * seconds;
+  const bytes = 44 + n * 4; // 16-bit stereo
+  const buf = new ArrayBuffer(bytes);
+  const v = new DataView(buf);
+  const ascii = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+
+  ascii(0, 'RIFF'); v.setUint32(4, bytes - 8, true); ascii(8, 'WAVE');
+  ascii(12, 'fmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 2, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 4, true);
+  v.setUint16(32, 4, true); v.setUint16(34, 16, true);
+  ascii(36, 'data'); v.setUint32(40, n * 4, true);
+
+  for (let i = 0; i < n; i++) {
+    // Fade the first and last 50ms so looping does not click.
+    const fade = Math.min(1, i / (sr * 0.05), (n - i) / (sr * 0.05));
+    const l = leftHz  ? Math.sin(2 * Math.PI * leftHz  * i / sr) * 0.5 * fade : 0;
+    const r = rightHz ? Math.sin(2 * Math.PI * rightHz * i / sr) * 0.5 * fade : 0;
+    v.setInt16(44 + i * 4,     Math.round(l * 32767), true);
+    v.setInt16(44 + i * 4 + 2, Math.round(r * 32767), true);
+  }
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
+
+document.getElementById('leftOnly').src = makeWav(440, 0);
+document.getElementById('stereo').src   = makeWav(330, 990);
+</script>
+</body>
+</html>

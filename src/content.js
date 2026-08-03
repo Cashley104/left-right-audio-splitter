@@ -173,7 +173,10 @@
 
   function getSoftClipCurve() {
     if (softClipCurve) return softClipCurve;
-    const n = 8192;
+    // Odd length on purpose: an even-length curve has no sample sitting exactly
+    // at zero, so silence has to be interpolated and can come out as a tiny DC
+    // offset instead of true zero.
+    const n = 8193;
     const knee = 0.8; // perfectly linear below this
     const curve = new Float32Array(n);
     for (let i = 0; i < n; i++) {
