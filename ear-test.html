@@ -45,15 +45,35 @@
   <ol>
     <li>Play it. Confirm low-left, high-right.</li>
     <li>Turn the extension <b>ON</b> and press <code>◄ Left Ear</code>.</li>
-    <li>Listen to your <b>right</b> ear.</li>
+    <li>Both tones should now be in your <b>left</b> ear. That part is correct.</li>
   </ol>
   <div class="verdict">
-    <span class="good">Both tones in your left ear, right ear completely silent</span>
-    → working correctly.<br>
-    <span class="warn">Both tones in your left ear, but a faint high tone remains
-    in the right</span> → real bleed, and I want to know.<br>
-    <span class="bad">Both ears still roughly as before</span> → the extension
-    never took hold on this page. Check what the popup status line says.
+    Hearing both tones on the left is the right answer. Judging whether the
+    right ear is <i>truly</i> silent is the hard part — use Step 2b, because
+    straining to hear "almost nothing" next to a loud tone is not a test
+    anyone can pass.
+  </div>
+</div>
+
+<h1 style="color:#7c6af7">Step 2b — the one that actually settles it</h1>
+<div class="step">
+  Same idea, but the tone <b>pulses on and off</b>. Silence is very hard to
+  judge; a <i>rhythm</i> appearing and disappearing is easy.
+  <audio id="pulsed" controls loop></audio>
+  <ol>
+    <li>Turn the extension <b>ON</b> and press <code>◄ Left Ear</code>.</li>
+    <li>Play this.</li>
+    <li><b>Take the LEFT earbud out of your ear</b> and hold it well away from
+      your head — or muffle it in a cushion. This removes the loud sound that
+      was masking your judgement, and it removes leakage around your head.
+      This step is the whole point.</li>
+    <li>With only the <b>right</b> earbud in, listen for about ten seconds.</li>
+  </ol>
+  <div class="verdict">
+    <span class="good">No pulsing at all — steady silence</span> → the split is
+    perfect. Anything you heard before was leakage from the other earpiece.<br>
+    <span class="warn">You can hear a faint pulse in time with the rhythm</span>
+    → that is real bleed. Tell me, and also whether Step 1 was clean.
   </div>
 </div>
 
@@ -71,7 +91,7 @@
 <script>
 // Build a WAV in memory so this needs no external files and stays same-origin,
 // which means the extension treats it exactly like any normal page audio.
-function makeWav(leftHz, rightHz, seconds = 4, sr = 48000) {
+function makeWav(leftHz, rightHz, seconds = 4, sr = 48000, pulse = false) {
   const n = sr * seconds;
   const bytes = 44 + n * 4; // 16-bit stereo
   const buf = new ArrayBuffer(bytes);
@@ -87,9 +107,21 @@ function makeWav(leftHz, rightHz, seconds = 4, sr = 48000) {
 
   for (let i = 0; i < n; i++) {
     // Fade the first and last 50ms so looping does not click.
-    const fade = Math.min(1, i / (sr * 0.05), (n - i) / (sr * 0.05));
-    const l = leftHz  ? Math.sin(2 * Math.PI * leftHz  * i / sr) * 0.5 * fade : 0;
-    const r = rightHz ? Math.sin(2 * Math.PI * rightHz * i / sr) * 0.5 * fade : 0;
+    let env = Math.min(1, i / (sr * 0.05), (n - i) / (sr * 0.05));
+
+    if (pulse) {
+      // 0.5s on, 0.5s off, with short ramps so the gate itself does not click.
+      // Detecting a rhythm appearing is far easier than judging absolute
+      // silence, which is what makes this the test that actually settles it.
+      const t = (i / sr) % 1.0;
+      const gate = t < 0.5
+        ? Math.min(1, t / 0.02, (0.5 - t) / 0.02)
+        : 0;
+      env *= Math.max(0, gate);
+    }
+
+    const l = leftHz  ? Math.sin(2 * Math.PI * leftHz  * i / sr) * 0.5 * env : 0;
+    const r = rightHz ? Math.sin(2 * Math.PI * rightHz * i / sr) * 0.5 * env : 0;
     v.setInt16(44 + i * 4,     Math.round(l * 32767), true);
     v.setInt16(44 + i * 4 + 2, Math.round(r * 32767), true);
   }
@@ -98,6 +130,9 @@ function makeWav(leftHz, rightHz, seconds = 4, sr = 48000) {
 
 document.getElementById('leftOnly').src = makeWav(440, 0);
 document.getElementById('stereo').src   = makeWav(330, 990);
+// Both channels pulse together, so any rhythm surviving in the "off" ear is
+// bleed rather than imagination.
+document.getElementById('pulsed').src   = makeWav(330, 990, 6, 48000, true);
 </script>
 </body>
 </html>
