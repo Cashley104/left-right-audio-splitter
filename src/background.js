@@ -35,17 +35,30 @@ let persistTimer = null;
 function persist() {
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    chrome.storage.session.set({ tabState: [...tabState] }).catch(() => {});
+    chrome.storage.session.set({
+      tabState: [...tabState],
+      // Frames announce themselves once, when they load. Without persisting the
+      // list, a worker restart means only the top frame is ever asked again —
+      // and players that live in a child frame (SoundCloud runs its audio in a
+      // hidden same-origin iframe) vanish from status entirely.
+      tabFrames: [...tabFrames].map(([id, set]) => [id, [...set]])
+    }).catch(() => {});
   }, 200);
 }
 
-const restored = chrome.storage.session.get('tabState')
-  .then(({ tabState: saved }) => {
-    if (!saved) return;
-    for (const [tabId, s] of saved) {
-      if (!tabState.has(tabId)) tabState.set(tabId, s);
+const restored = chrome.storage.session.get(['tabState', 'tabFrames'])
+  .then(({ tabState: saved, tabFrames: savedFrames }) => {
+    if (saved) {
+      for (const [tabId, s] of saved) {
+        if (!tabState.has(tabId)) tabState.set(tabId, s);
+      }
+      syncTracking();
     }
-    syncTracking();
+    if (savedFrames) {
+      for (const [tabId, ids] of savedFrames) {
+        if (!tabFrames.has(tabId)) tabFrames.set(tabId, new Set(ids));
+      }
+    }
   })
   .catch(() => {});
 
@@ -196,12 +209,24 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // removes the race instead of trying to win it.
 async function collectTabStatus(tabId) {
   const frameIds = [...(tabFrames.get(tabId) ?? new Set([0]))];
-  const replies = await Promise.all(frameIds.map((frameId) =>
+  let replies = await Promise.all(frameIds.map((frameId) =>
     chrome.tabs.sendMessage(tabId, { type: 'GET_TAB_STATE' }, { frameId })
       .catch(() => null)
   ));
 
-  const live = replies.filter(Boolean);
+  let live = replies.filter(Boolean);
+
+  // Last resort: broadcast to the whole tab. The frame list is learned when
+  // each frame loads, so a service worker restart leaves it empty and only the
+  // top frame gets asked — which misses players that live in a child frame.
+  // SoundCloud does exactly this, running its audio in a hidden same-origin
+  // iframe, so the page reported no media at all.
+  if (!live.length) {
+    const any = await chrome.tabs.sendMessage(tabId, { type: 'GET_TAB_STATE' })
+      .catch(() => null);
+    if (any) live = [any];
+  }
+
   if (!live.length) return null;
 
   const keys = ['hooked', 'pending', 'hookThrew', 'skippedStream',
@@ -254,7 +279,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.host && sender.frameId === 0) tabHosts.set(tabId, msg.host);
     // Remember which frames exist so status can be gathered from all of them.
     if (!tabFrames.has(tabId)) tabFrames.set(tabId, new Set());
+    const before = tabFrames.get(tabId).size;
     tabFrames.get(tabId).add(sender.frameId ?? 0);
+    if (tabFrames.get(tabId).size !== before) persist();
     restored
       .then(() => panForTab(tabId))
       .then((pan) => sendResponse({ ...getState(tabId), pan }))
