@@ -24,14 +24,6 @@
     .catch(() => {});
 
   function applyTabState(s) {
-    // Capture mode owns this host. Stand down completely — taking the
-    // irreversible element hook here would zero the tab's audio output before
-    // the capture engine could read it, which is the very failure this route
-    // exists to get around.
-    if (s.captureMode) {
-      captureMode = true;
-      return;
-    }
     monoFixActive = !!s.monoFix;
     swapActive    = !!s.swap;
     panOverride   = s.panOverride ?? null;
@@ -48,7 +40,6 @@
   let currentPan = 0;
   let enabled = false;
   let hooked = false; // stays false until user explicitly activates a function
-  let captureMode = false; // this host is handled by the capture engine instead
 
   // Master AudioContext for this page
   let sharedCtx = null;
@@ -163,10 +154,62 @@
     }
   }
 
+  // ─── Redirect resolution ──────────────────────────────────────────────────
+  // A same-origin media URL that 302s to a CDN ends up just as unreadable as a
+  // directly cross-origin one, but nothing in the DOM reveals that: currentSrc
+  // still shows the original URL. This is the case that kept killing audio.
+  //
+  // A one-byte range request follows the same redirect chain and reports where
+  // it actually landed, so the taint can be known before the irreversible hook
+  // rather than 1.2 seconds of silence afterwards.
+  const redirectCache = new Map(); // url → 'clean' | 'tainted' | 'pending'
+
+  function redirectVerdict(el) {
+    const src = el.currentSrc || el.src;
+    if (!src || /^(blob:|data:|mediastream:)/.test(src)) return 'clean';
+
+    const cached = redirectCache.get(src);
+    if (cached) return cached;
+
+    redirectCache.set(src, 'pending');
+    fetch(src, {
+      method: 'GET',
+      headers: { Range: 'bytes=0-0' },
+      credentials: 'include'
+    })
+      .then((res) => {
+        // res.url is the FINAL url after every redirect.
+        let tainted = false;
+        try {
+          tainted = new URL(res.url).origin !== location.origin;
+        } catch (e) {}
+        redirectCache.set(src, tainted ? 'tainted' : 'clean');
+      })
+      .catch(() => {
+        // Could not tell. Assume clean so behaviour matches what it was before
+        // this check existed — never make a site worse over a failed probe.
+        redirectCache.set(src, 'clean');
+      })
+      .finally(() => {
+        if (redirectCache.get(src) === 'clean') flushPending();
+        else {
+          for (const pending of [...pendingElements]) {
+            const psrc = pending.currentSrc || pending.src;
+            if (psrc === src) {
+              pendingElements.delete(pending);
+              diag.skippedCrossOrigin++;
+            }
+          }
+        }
+        diag.pending = pendingElements.size;
+      });
+
+    return 'pending';
+  }
+
   // ─── Panner Node Setup ───────────────────────────────────────────────────
   function createPannerForElement(el) {
     if (mediaNodes.has(el)) return;
-    if (captureMode) return; // capture engine owns this host
 
     // Refuse to burn the irreversible hook where it can only produce silence.
     if (isDrmHost) {
@@ -179,6 +222,15 @@
       diag.skippedCrossOrigin++;
       return;
     }
+
+    // The URL looks same-origin, but it may redirect to a CDN — which taints it
+    // just the same, and is exactly how the sites that "still go silent" work.
+    // Resolve where it actually lands before committing. Answers are cached per
+    // URL, and until one arrives the element simply waits, still playing
+    // normally through the page's own audio path.
+    const verdict = redirectVerdict(el);
+    if (verdict === 'pending') { pendingElements.add(el); return; }
+    if (verdict === 'tainted') { diag.skippedCrossOrigin++; return; }
 
     // Live MediaStreams (getUserMedia / WebRTC — Meet, Discord, Zoom) must go
     // through createMediaStreamSource. Feeding them to createMediaElementSource
@@ -205,9 +257,31 @@
 
     let source = null;
     try {
-      // Neither of these can meaningfully fail — build them before the
-      // irreversible call so there is less to go wrong after it.
-      const stereoPanner = ctx.createStereoPanner();
+      // ── 2x2 matrix mixer ──
+      // Replaces StereoPannerNode. That node computes the silent side as
+      // sin(0) and, with any automation at all, lands a hair off zero — which
+      // is audible as a faint ghost in the ear that is supposed to be off.
+      // Routing through four gain nodes means "silent" is a gain of exactly
+      // 0.0, so the output is structurally zero rather than merely tiny.
+      //
+      // It also makes the graph static: mono fix and channel swap become gain
+      // changes instead of a teardown and rebuild, so no more clicks on toggle.
+      //
+      //            ┌─ gLL ─┐        ┌─ merger[0] → L
+      //   source → split   ├─ gLR ──┤
+      //            └─ gRL ─┘        └─ merger[1] → R
+      //              gRR
+      const upmix = ctx.createGain();
+      upmix.channelCount = 2;
+      upmix.channelCountMode = 'explicit';
+      upmix.channelInterpretation = 'speakers'; // duplicate mono, don't zero-fill
+
+      const splitter = ctx.createChannelSplitter(2);
+      const merger = ctx.createChannelMerger(2);
+      const m = {
+        LL: ctx.createGain(), LR: ctx.createGain(),
+        RL: ctx.createGain(), RR: ctx.createGain()
+      };
       const gainNode = ctx.createGain();
       gainNode.gain.value = 1;
 
@@ -215,15 +289,21 @@
       // the graph and cannot be handed back without a page reload.
       source = ctx.createMediaElementSource(el);
 
-      // Register BEFORE wiring. If a connect() throws, the element is still in
-      // mediaNodes, so rebuildGraph() can recover it instead of it being
-      // stranded — silent and unreachable — outside the map forever.
-      mediaNodes.set(el, { source, panner: stereoPanner, gain: gainNode });
+      // Register BEFORE wiring, so a throw mid-connect still leaves the element
+      // reachable rather than stranded silent outside the map forever.
+      mediaNodes.set(el, { source, upmix, splitter, merger, m, gain: gainNode });
       diag.hooked++;
 
-      // Build the right graph for current mode (may insert mono/swap nodes)
-      rebuildGraph(el);
+      source.connect(upmix);
+      upmix.connect(splitter);
+      splitter.connect(m.LL, 0); m.LL.connect(merger, 0, 0);
+      splitter.connect(m.LR, 0); m.LR.connect(merger, 0, 1);
+      splitter.connect(m.RL, 1); m.RL.connect(merger, 0, 0);
+      splitter.connect(m.RR, 1); m.RR.connect(merger, 0, 1);
+      merger.connect(gainNode);
+      gainNode.connect(ctx.destination);
 
+      applySpatial(el);
       watchForSilence(el, source, ctx);
 
     } catch (err) {
@@ -298,117 +378,76 @@
     }
   }
 
-  // ─── Rebuild Audio Graph ──────────────────────────────────────────────────
-  // Reconnects nodes for current monoFixActive state. Reuses existing source,
-  // panner, and gain — only the middle of the chain changes.
+  // The graph is static now — mono fix and swap are gain changes, not rewiring.
+  // Kept as a thin alias so callers do not need to care.
   function rebuildGraph(el) {
-    const nodes = mediaNodes.get(el);
-    if (!nodes) return; // not yet hooked — createPannerForElement will call us later
-
-    const { source, panner, gain } = nodes;
-    const ctx = sharedCtx;
-    if (!ctx) return;
-
-    // Tear down all current connections
-    try { source.disconnect(); } catch (e) {}
-    if (nodes.upmix)    { try { nodes.upmix.disconnect(); } catch (e) {} }
-    if (nodes.splitter) {
-      try { nodes.splitter.disconnect(); } catch (e) {}
-      try { nodes.monoGain?.disconnect(); } catch (e) {}
-      try { nodes.merger.disconnect(); } catch (e) {}
-    }
-    try { panner.disconnect(); } catch (e) {}
-    try { gain.disconnect(); } catch (e) {}
-
-    if (monoFixActive || swapActive) {
-      // ChannelSplitterNode forces channelInterpretation 'discrete', which
-      // ZERO-FILLS the second channel for a mono input rather than duplicating
-      // it. Adaptive streams drop to a mono audio track on a weak connection,
-      // so without this stage the mix below silently loses 6 dB mid-playback.
-      // A 2-channel 'speakers' gain node in front forces a proper mono→stereo
-      // duplication first, making the split correct at any channel count.
-      const upmix = ctx.createGain();
-      upmix.gain.value = 1;
-      upmix.channelCount = 2;
-      upmix.channelCountMode = 'explicit';
-      upmix.channelInterpretation = 'speakers';
-
-      const splitter = ctx.createChannelSplitter(2);
-      const merger = ctx.createChannelMerger(2);
-
-      source.connect(upmix);
-      upmix.connect(splitter);
-
-      let monoGain = null;
-      if (monoFixActive) {
-        // Downmix: sum L+R at ×0.5 each → one mono signal → both output channels
-        monoGain = ctx.createGain();
-        monoGain.gain.value = 0.5; // prevents clipping when L and R are both loud
-        splitter.connect(monoGain, 0);  // L → mono mix
-        splitter.connect(monoGain, 1);  // R → mono mix
-        monoGain.connect(merger, 0, 0); // mono → L output
-        monoGain.connect(merger, 0, 1); // mono → R output
-      } else {
-        // Swap: cross the channels straight through
-        splitter.connect(merger, 0, 1); // L → R output
-        splitter.connect(merger, 1, 0); // R → L output
-      }
-
-      merger.connect(panner);
-      panner.connect(gain);
-      gain.connect(ctx.destination);
-
-      mediaNodes.set(el, { source, panner, gain, upmix, splitter, monoGain, merger });
-    } else {
-      // Normal path
-      source.connect(panner);
-      panner.connect(gain);
-      gain.connect(ctx.destination);
-
-      mediaNodes.set(el, { source, panner, gain });
-    }
-
     applySpatial(el);
   }
 
   // ─── Apply Spatial Values ─────────────────────────────────────────────────
   function applySpatial(el) {
     const nodes = mediaNodes.get(el);
-    if (!nodes) return;
+    if (!nodes || !nodes.m) return;
 
-    const { panner, gain } = nodes;
+    const { m, gain } = nodes;
     const ctx = sharedCtx;
     if (!ctx) return;
 
     const now = ctx.currentTime;
     const smoothing = 0.08;
 
-    let targetPan;
+    let pan;
     if (panOverride !== null) {
-      targetPan = panOverride; // manual ear lock — ignore spatial engine entirely
+      pan = panOverride; // manual ear lock — ignore spatial engine entirely
     } else if (enabled) {
-      targetPan = currentPan;
+      pan = currentPan;
     } else {
-      targetPan = 0;
+      pan = 0;
     }
 
-    const rawGain = userVolume * panCompensation(targetPan);
+    // How much of each output channel survives, and how much of the opposite
+    // input folds into it. At pan -1: left keeps everything and right's share
+    // is exactly 0 — a gain of 0.0, so the right output is genuinely silent
+    // rather than 60 dB down.
+    const leftShare  = pan <= 0 ? 1 : 1 - pan;
+    const rightShare = pan >= 0 ? 1 : 1 + pan;
+    const fold = Math.abs(pan);
+    const foldToLeft  = pan < 0 ? fold : 0;
+    const foldToRight = pan > 0 ? fold : 0;
+
+    let LL, LR, RL, RR;
+    if (monoFixActive) {
+      // Every input to every output at half, then shaped by the pan shares.
+      LL = 0.5 * leftShare;  RL = 0.5 * leftShare;
+      LR = 0.5 * rightShare; RR = 0.5 * rightShare;
+    } else {
+      LL = leftShare;   RL = foldToLeft;
+      LR = foldToRight; RR = rightShare;
+    }
+
+    // Swap exchanges which input feeds the matrix, so the two input rows trade
+    // places. Collapsing to a single ear makes swap a no-op, which is correct.
+    if (swapActive) {
+      [LL, RL] = [RL, LL];
+      [LR, RR] = [RR, LR];
+    }
+
+    const comp = panCompensation(pan);
+    const rawGain = userVolume * comp;
     // Never let a bad value reach the graph — a NaN here silences the element
     // permanently, which is the single worst failure this extension can produce.
     const targetGain = Number.isFinite(rawGain) ? rawGain : 1;
 
-    // Linear ramps, not setTargetAtTime. setTargetAtTime approaches its target
-    // exponentially and never actually reaches it — it settles around -0.993
-    // instead of -1, and that residue leaks audibly into the ear that is
-    // supposed to be silent. A ramp lands on the exact value.
-    rampTo(panner.pan, targetPan, now, smoothing);
+    rampTo(m.LL.gain, LL, now, smoothing);
+    rampTo(m.LR.gain, LR, now, smoothing);
+    rampTo(m.RL.gain, RL, now, smoothing);
+    rampTo(m.RR.gain, RR, now, smoothing);
     rampTo(gain.gain, targetGain, now, smoothing);
   }
 
-  // StereoPannerNode sums both input channels at UNITY gain when panned hard:
-  // at pan -1 the spec gives outputL = inputL + inputR, outputR = 0. On loud
-  // stereo content that overshoots 1.0 and hard-clips at the destination —
-  // audible distortion in exactly the mode this extension exists for.
+  // Panning hard folds both input channels into one output at full gain, which
+  // can overshoot 1.0 on loud stereo and hard-clip — audible distortion in
+  // exactly the mode this extension exists for.
   // Back off ~3.5 dB at full pan to leave headroom for the sum.
   // Skipped when mono fix is on: its 0.5 downmix already provides the headroom,
   // and the two together would land at unity anyway.
@@ -488,7 +527,25 @@
         pendingElements.delete(el);
       }
     }
-    document.querySelectorAll('video, audio').forEach(hookElement);
+    collectMedia(document).forEach(hookElement);
+  }
+
+  // querySelectorAll cannot see inside a shadow root, so players built as web
+  // components were invisible — the extension reported no media at all on
+  // pages that were plainly playing something. Walk open shadow roots too.
+  function collectMedia(root, out = [], depth = 0) {
+    if (depth > 8) return out; // guard against pathological nesting
+    let all;
+    try {
+      root.querySelectorAll('video, audio').forEach((el) => out.push(el));
+      all = root.querySelectorAll('*');
+    } catch (e) {
+      return out;
+    }
+    for (const node of all) {
+      if (node.shadowRoot) collectMedia(node.shadowRoot, out, depth + 1);
+    }
+    return out;
   }
 
   // MutationObserver to catch dynamically added elements
@@ -558,6 +615,16 @@
     }
 
     if (msg.type === 'GET_TAB_STATE') {
+      // Only frames that actually have media answer. The popup broadcasts to
+      // every frame and takes the first reply, so on a page full of iframes the
+      // winner was a race — the video's frame one tick, an empty ad frame the
+      // next, making the status flip between "1 source" and "no media". Silent
+      // frames drop out of the race; if nobody answers, there genuinely is no
+      // media and the popup says so.
+      const hasMedia = observedElements.size > 0 || diag.hooked > 0 ||
+                       diag.skippedCrossOrigin > 0 || diag.skippedDrm > 0;
+      if (!hasMedia) return; // no reply — silence means "nothing here"
+
       // Reports what this frame is actually doing, not just what was requested.
       // The popup uses this to tell "on" apart from "on but silently blocked".
       sendResponse({

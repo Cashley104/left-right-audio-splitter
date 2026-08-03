@@ -179,105 +179,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   tabHosts.delete(tabId);
   persist();
   syncTracking();
-  // Never leave the offscreen document holding the audio device for a tab
-  // that no longer exists.
-  if (capturingTabId === tabId) stopCapture();
 });
-
-// ─── Capture mode ───────────────────────────────────────────────────────────
-// For sites where the normal element hook comes back silent — media served
-// cross-origin without CORS headers, which the browser will not let Web Audio
-// read. tabCapture taps the tab's mixed output instead, where there is no
-// resource to be denied.
-//
-// Strictly opt-in per host, and never automatic. A site the user has not
-// explicitly switched over behaves exactly as it does today, so this cannot
-// regress anything that currently works.
-
-let captureHosts = new Set();
-let capturingTabId = null;
-const tabHosts = new Map(); // tabId → hostname, learned from FRAME_READY
-
-const captureReady = chrome.storage.local.get('captureHosts')
-  .then(({ captureHosts: saved }) => { if (Array.isArray(saved)) captureHosts = new Set(saved); })
-  .catch(() => {});
-
-function saveCaptureHosts() {
-  chrome.storage.local.set({ captureHosts: [...captureHosts] }).catch(() => {});
-}
-
-let lastCaptureError = null;
-let offscreenPending = null;
-
-async function ensureOffscreen() {
-  // Chrome allows exactly one offscreen document, and createDocument throws if
-  // one already exists. Two overlapping calls used to produce the "already up"
-  // error that made capture mode impossible to retry.
-  if (offscreenPending) return offscreenPending;
-  offscreenPending = (async () => {
-    try {
-      if (await chrome.offscreen.hasDocument?.()) return;
-      await chrome.offscreen.createDocument({
-        url: 'src/offscreen.html',
-        reasons: ['USER_MEDIA'],
-        justification: 'Holds the audio graph that processes captured tab audio.'
-      });
-    } finally {
-      offscreenPending = null;
-    }
-  })();
-  return offscreenPending;
-}
-
-async function startCapture(tabId) {
-  lastCaptureError = null;
-  try {
-    await ensureOffscreen();
-    // Rejects without a recent user gesture on the tab, which is why this is
-    // only ever called from a popup click and never automatically on load.
-    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
-    const pan = await panForTab(tabId);
-    const res = await chrome.runtime.sendMessage({
-      target: 'offscreen',
-      type: 'CAPTURE_START',
-      streamId,
-      tabId,
-      state: { ...getState(tabId), pan }
-    });
-    if (!res?.ok) throw new Error(res?.error ?? 'capture failed to start');
-    capturingTabId = tabId;
-    return true;
-  } catch (e) {
-    // Tear the document down on failure. Leaving it behind was what made every
-    // retry fail with "a document already exists", and left the content script
-    // stood down while nothing was actually processing the audio.
-    lastCaptureError = String(e?.message ?? e);
-    await stopCapture();
-    throw e;
-  }
-}
-
-async function stopCapture() {
-  try {
-    await chrome.runtime.sendMessage({ target: 'offscreen', type: 'CAPTURE_STOP' });
-  } catch (e) {}
-  try {
-    if (await chrome.offscreen.hasDocument?.()) await chrome.offscreen.closeDocument();
-  } catch (e) {}
-  capturingTabId = null;
-}
-
-// Keep the capture engine's settings in step with the element engine's.
-function pushCaptureState(tabId) {
-  if (capturingTabId !== tabId) return;
-  panForTab(tabId).then((pan) => {
-    chrome.runtime.sendMessage({
-      target: 'offscreen',
-      type: 'CAPTURE_STATE',
-      state: { ...getState(tabId), pan }
-    }).catch(() => {});
-  });
-}
 
 // Push authoritative state to every frame in a tab.
 function broadcast(tabId) {
@@ -289,8 +191,6 @@ function broadcast(tabId) {
     panOverride: s.panOverride,
     volume: s.volume
   }).catch(() => {});
-  // Whichever engine is running for this tab, keep it in step.
-  pushCaptureState(tabId);
 }
 
 // Current snap pan for whichever window holds this tab.
@@ -314,62 +214,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const tabId = sender.tab?.id;
     if (!tabId) { sendResponse(null); return true; }
     if (msg.host && sender.frameId === 0) tabHosts.set(tabId, msg.host);
-    Promise.all([restored, captureReady])
+    restored
       .then(() => panForTab(tabId))
-      .then((pan) => {
-        const useCapture = !!msg.host && captureHosts.has(msg.host);
-        // Tell the frame to stand down if this host runs in capture mode, so
-        // it never takes the irreversible hook that would zero the tab audio
-        // before capture can read it.
-        sendResponse({ ...getState(tabId), pan, captureMode: useCapture });
-        // Deliberately NOT auto-starting capture here. getMediaStreamId needs a
-        // recent user gesture on the tab, and a page load is not one — it
-        // failed silently, leaving the frame stood down with nothing processing
-        // the audio, which reads as "the buttons do nothing". The popup starts
-        // it from a real click instead.
-      })
+      .then((pan) => sendResponse({ ...getState(tabId), pan }))
       .catch(() => sendResponse(null));
     return true; // async response
-  }
-
-  if (msg.type === 'GET_CAPTURE_INFO') {
-    captureReady.then(() => {
-      const host = tabHosts.get(msg.tabId) ?? null;
-      sendResponse({
-        host,
-        isCaptureHost: !!host && captureHosts.has(host),
-        capturing: capturingTabId === msg.tabId,
-        error: lastCaptureError
-      });
-    }).catch(() => sendResponse(null));
-    return true;
-  }
-
-  if (msg.type === 'SET_CAPTURE_HOST') {
-    captureReady.then(async () => {
-      const host = tabHosts.get(msg.tabId);
-      if (!host) { sendResponse({ ok: false, error: 'unknown host' }); return; }
-      if (msg.enabled) captureHosts.add(host);
-      else captureHosts.delete(host);
-      saveCaptureHosts();
-      if (!msg.enabled && capturingTabId === msg.tabId) await stopCapture();
-      sendResponse({ ok: true, host, enabled: msg.enabled });
-    }).catch((e) => sendResponse({ ok: false, error: String(e?.message ?? e) }));
-    return true;
-  }
-
-  // Manual start — runs inside a popup click, which supplies the user gesture
-  // getMediaStreamId can require.
-  if (msg.type === 'START_CAPTURE_NOW') {
-    startCapture(msg.tabId)
-      .then(() => sendResponse({ ok: true }))
-      .catch((e) => sendResponse({ ok: false, error: String(e?.message ?? e) }));
-    return true;
-  }
-
-  if (msg.type === 'CAPTURE_ENDED') {
-    capturingTabId = null;
-    return;
   }
 
   if (msg.type === 'GET_STATE') {

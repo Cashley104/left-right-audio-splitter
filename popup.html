@@ -228,32 +228,6 @@
 
     .recover-btn[hidden] { display: none; }
 
-    /* Capture mode — the fallback engine, opt-in per site */
-    .capture-btn {
-      margin-top: 8px;
-      font-size: 10px;
-      border-color: var(--accent);
-      color: var(--accent);
-      background: rgba(124, 106, 247, 0.08);
-    }
-
-    .capture-btn:hover {
-      border-color: var(--accent);
-      color: #fff;
-      background: rgba(124, 106, 247, 0.18);
-    }
-
-    .capture-btn[hidden] { display: none; }
-
-    .capture-note {
-      font-size: 9px;
-      color: #a0a0bc;
-      line-height: 1.45;
-      margin-top: 6px;
-      text-align: center;
-    }
-
-    .capture-note[hidden] { display: none; }
 
     /* ── Route status ──
        Reports what the audio engine is actually doing, which is not the same
@@ -407,11 +381,6 @@
     <!-- Only shown when audio came back silent. Reloading is the sole recovery:
          the browser hook cannot be undone once taken. -->
     <button class="ctrl-btn recover-btn" id="recoverBtn" hidden>↻  Reload Page To Restore Audio</button>
-
-    <!-- Fallback engine for sites that block normal audio processing.
-         Opt-in per site — never turns itself on. -->
-    <button class="ctrl-btn capture-btn" id="captureBtn" hidden>⚡  Try Capture Mode</button>
-    <div class="capture-note" id="captureNote" hidden></div>
   </div>
 
   <div class="footer">

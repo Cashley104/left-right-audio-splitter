@@ -11,8 +11,6 @@
   const volValue     = document.getElementById('volValue');
   const routeStatus  = document.getElementById('routeStatus');
   const recoverBtn   = document.getElementById('recoverBtn');
-  const captureBtn   = document.getElementById('captureBtn');
-  const captureNote  = document.getElementById('captureNote');
 
   let enabled = false;
   let activeTabId = null;
@@ -156,7 +154,6 @@
   // it claimed to be working while the user heard nothing.
   async function refreshRouteStatus() {
     const status = await queryFrames({ type: 'GET_TAB_STATE' });
-    refreshCaptureUI(status);
     // Keep snap state live — the user may drag or snap the window while the
     // popup is open.
     chrome.runtime.sendMessage({ type: 'GET_STATE', tabId: activeTabId })
@@ -165,10 +162,6 @@
 
     if (!status) {
       setRoute('no media on this page', 'idle');
-      return;
-    }
-    if (status.captureMode) {
-      setRoute('capture mode', 'good');
       return;
     }
     if (status.diag?.skippedDrm > 0) {
@@ -251,97 +244,10 @@
     window.close();
   });
 
-  // ── Capture mode ───────────────────────────────────────────────────────────
-  // Fallback engine for sites the browser will not let us read normally. Opt-in
-  // per site and never automatic, so sites that work today are untouched.
-
-  async function refreshCaptureUI(status) {
-    const info = await chrome.runtime
-      .sendMessage({ type: 'GET_CAPTURE_INFO', tabId: activeTabId })
-      .catch(() => null);
-    if (!info?.host) { captureBtn.hidden = true; captureNote.hidden = true; return; }
-
-    if (info.isCaptureHost) {
-      captureBtn.hidden = false;
-      captureNote.hidden = false;
-      if (info.capturing) {
-        setText(captureBtn, '⚡  Capture Mode On — Turn Off');
-        setText(captureNote, `Processing ${info.host} by capturing tab audio.`);
-      } else {
-        setText(captureBtn, '⚡  Start Capture');
-        setText(captureNote, info.error
-          ? `Last attempt failed: ${info.error}`
-          : 'Capture mode is on for this site. Press play on the page first, then click to start.');
-      }
-      return;
-    }
-
-    // Only offered on positive evidence that this site is blocked — audio came
-    // back silent, the hook threw, or the media is cross-origin and therefore
-    // unreadable. Previously this appeared whenever nothing was hooked, which
-    // includes every working site where the user simply had not pressed play
-    // yet, so it nagged constantly on pages that were completely fine.
-    const d = status?.diag;
-    const blocked = !!d && (d.silentBlocked > 0 || d.hookThrew > 0 || d.skippedCrossOrigin > 0);
-    captureBtn.hidden = !blocked;
-    captureNote.hidden = !blocked;
-    if (blocked) {
-      setText(captureBtn, '⚡  Try Capture Mode');
-      setText(captureNote, 'This site blocks normal audio processing. Capture mode reads the tab\'s output instead — needs one permission and a reload.');
-    }
-  }
-
-  // Same flicker guard as setRoute, and it keeps a live error message from
-  // being wiped by the next poll tick.
+  // Flicker guard — rewriting identical text on every poll made the status
+  // line visibly shimmer.
   function setText(el, text) {
     if (el.textContent !== text) el.textContent = text;
   }
-
-  captureBtn.addEventListener('click', async () => {
-    if (!activeTabId) return;
-    const info = await chrome.runtime
-      .sendMessage({ type: 'GET_CAPTURE_INFO', tabId: activeTabId })
-      .catch(() => null);
-    if (!info?.host) return;
-
-    // Already on: either start the engine, or switch the site back to normal.
-    if (info.isCaptureHost) {
-      if (info.capturing) {
-        await chrome.runtime.sendMessage({
-          type: 'SET_CAPTURE_HOST', tabId: activeTabId, enabled: false
-        }).catch(() => {});
-        chrome.tabs.reload(activeTabId);
-        window.close();
-      } else {
-        captureNote.textContent = 'Starting…';
-        const res = await chrome.runtime
-          .sendMessage({ type: 'START_CAPTURE_NOW', tabId: activeTabId })
-          .catch(() => null);
-        if (!res?.ok) {
-          captureNote.textContent =
-            `Could not start: ${res?.error ?? 'unknown error'}. Make sure the page is playing, then try again.`;
-        }
-      }
-      return;
-    }
-
-    // tabCapture is an optional permission so it stays off the install prompt.
-    // Chrome asks for it here, the first time it is actually needed.
-    const granted = await chrome.permissions
-      .request({ permissions: ['tabCapture'] })
-      .catch(() => false);
-    if (!granted) {
-      captureNote.textContent = 'Permission declined — capture mode needs it to read this tab\'s audio.';
-      return;
-    }
-
-    await chrome.runtime.sendMessage({
-      type: 'SET_CAPTURE_HOST', tabId: activeTabId, enabled: true
-    }).catch(() => {});
-    // Reload is required: the dead hook on the current page would otherwise
-    // still be zeroing the audio that capture is trying to read.
-    chrome.tabs.reload(activeTabId);
-    window.close();
-  });
 
 })();
