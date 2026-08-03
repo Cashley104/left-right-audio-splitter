@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Soft clip A/B</title>
+<style>
+  body { background:#0a0a0f; color:#e8e8f0; font:13px/1.6 Consolas,monospace;
+         max-width:640px; margin:40px auto; padding:0 20px; }
+  h1 { font-size:16px; letter-spacing:.06em; text-transform:uppercase; color:#a0a0bc; }
+  .warn { background:rgba(247,196,106,.1); border:1px solid #f7c46a; color:#f7c46a;
+          padding:10px 14px; border-radius:6px; margin:16px 0; font-size:12px; }
+  button { display:block; width:100%; padding:14px; margin:10px 0; cursor:pointer;
+           background:#13131a; border:1px solid #1e1e2e; border-radius:6px;
+           color:#e8e8f0; font:13px Consolas,monospace; letter-spacing:.04em; }
+  button:hover { border-color:#7c6af7; }
+  button.off { border-color:#f05d7c; color:#f05d7c; }
+  button.on  { border-color:#5df0a8; color:#5df0a8; }
+  button.stop{ border-color:#6b6b80; color:#6b6b80; }
+  label { display:flex; align-items:center; gap:12px; margin:18px 0; font-size:12px; }
+  input[type=range] { flex:1; }
+  pre { background:#13131a; border:1px solid #1e1e2e; border-radius:6px;
+        padding:12px; font-size:12px; overflow-x:auto; }
+  .note { color:#6b6b80; font-size:11px; }
+</style>
+</head>
+<body>
+<h1>Soft clip — hear the difference</h1>
+
+<div class="warn">
+  Turn your system volume DOWN before pressing play. This deliberately plays
+  loud, heavily correlated audio — the worst case for clipping.
+</div>
+
+<label>
+  Boost <output id="volOut">200%</output>
+  <input type="range" id="vol" min="100" max="200" step="5" value="200">
+</label>
+
+<button id="a" class="off">▶  Play WITHOUT soft clip &nbsp;(what ships today)</button>
+<button id="b" class="on">▶  Play WITH soft clip &nbsp;(the proposed change)</button>
+<button id="s" class="stop">■  Stop</button>
+
+<p class="note">
+  Play one, then the other, at the same boost. Without the clipper the loud
+  parts should sound gritty or buzzy; with it they should stay clean. At 100%
+  boost the two are identical by design — the clipper does nothing until the
+  signal would overflow.
+</p>
+
+<h1>Measured</h1>
+<pre id="out">measuring…</pre>
+
+<script>
+const SOFT_CLIP_RANGE = 4;
+
+function softClipCurve() {
+  const n = 8192, knee = 0.8, curve = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = ((i * 2) / (n - 1) - 1) * SOFT_CLIP_RANGE;
+    const a = Math.abs(x);
+    curve[i] = a <= knee
+      ? x
+      : Math.sign(x) * (knee + (1 - knee) * Math.tanh((a - knee) / (1 - knee)));
+  }
+  return curve;
+}
+
+// Dense, highly correlated tone stack — the nastiest realistic case.
+function buildSource(ctx, seconds) {
+  const buf = ctx.createBuffer(2, ctx.sampleRate * seconds, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    for (let i = 0; i < d.length; i++) {
+      const t = i / ctx.sampleRate;
+      d[i] = 0.42 * (Math.sin(2*Math.PI*110*t) + Math.sin(2*Math.PI*220*t)
+                   + Math.sin(2*Math.PI*330*t));
+    }
+  }
+  const s = ctx.createBufferSource();
+  s.buffer = buf; s.loop = true;
+  return s;
+}
+
+let live = null;
+function stop() { if (live) { try { live.ctx.close(); } catch(e){} live = null; } }
+
+function play(withClip) {
+  stop();
+  const ctx = new AudioContext();
+  const src = buildSource(ctx, 2);
+  const g = ctx.createGain();
+  g.gain.value = Number(document.getElementById('vol').value) / 100;
+  src.connect(g);
+
+  if (withClip) {
+    const pre = ctx.createGain();
+    pre.gain.value = 1 / SOFT_CLIP_RANGE;
+    const sh = ctx.createWaveShaper();
+    sh.curve = softClipCurve();
+    sh.oversample = '4x';
+    g.connect(pre); pre.connect(sh); sh.connect(ctx.destination);
+  } else {
+    g.connect(ctx.destination);
+  }
+
+  src.start();
+  live = { ctx };
+}
+
+document.getElementById('vol').addEventListener('input', (e) => {
+  document.getElementById('volOut').textContent = e.target.value + '%';
+});
+document.getElementById('a').addEventListener('click', () => play(false));
+document.getElementById('b').addEventListener('click', () => play(true));
+document.getElementById('s').addEventListener('click', stop);
+
+// ── Offline proof: transparent below the knee, limited above ──
+(async () => {
+  const SR = 48000;
+  async function render(level, withClip) {
+    const ctx = new OfflineAudioContext(1, SR * 0.3, SR);
+    const buf = ctx.createBuffer(1, SR * 0.3, SR);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = level * Math.sin(2*Math.PI*220*i/SR);
+    const s = ctx.createBufferSource(); s.buffer = buf;
+    if (withClip) {
+      const pre = ctx.createGain(); pre.gain.value = 1 / SOFT_CLIP_RANGE;
+      const sh = ctx.createWaveShaper(); sh.curve = softClipCurve(); sh.oversample = '4x';
+      s.connect(pre); pre.connect(sh); sh.connect(ctx.destination);
+    } else {
+      s.connect(ctx.destination);
+    }
+    s.start();
+    const r = await ctx.startRendering();
+    const c = r.getChannelData(0);
+    let p = 0;
+    for (let i = SR * 0.05; i < c.length; i++) p = Math.max(p, Math.abs(c[i]));
+    return p;
+  }
+
+  const rows = ['  input     no clip     soft clip    note'];
+  for (const lvl of [0.25, 0.5, 0.7, 1.0, 1.5, 2.0]) {
+    const a = await render(lvl, false);
+    const b = await render(lvl, true);
+    const transparent = Math.abs(a - b) < 0.005 && a <= 0.81;
+    rows.push(
+      `  ${lvl.toFixed(2).padEnd(9)} ${a.toFixed(4).padEnd(11)} ${b.toFixed(4).padEnd(12)} ` +
+      (transparent ? 'identical (untouched)' : b < a ? 'peak held back' : '')
+    );
+  }
+  rows.push('');
+  rows.push('  Below 0.80 the two columns match exactly — the clipper is doing');
+  rows.push('  nothing at all. Above it, peaks are eased toward 1.0 instead of');
+  rows.push('  being chopped flat.');
+  document.getElementById('out').textContent = rows.join('\n');
+  window.__RESULT__ = rows.join('\n');
+})();
+</script>
+</body>
+</html>

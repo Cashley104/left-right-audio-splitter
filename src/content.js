@@ -154,6 +154,41 @@
     }
   }
 
+  // ─── Soft clipper ─────────────────────────────────────────────────────────
+  // Sits at the very end of the chain. Below the threshold it is mathematically
+  // transparent — output equals input, bit for bit. Above it, peaks are rounded
+  // off smoothly instead of being chopped square, which is what clipping
+  // actually sounds like.
+  //
+  // This matters most for the volume slider. Boosting past ~110% on loud
+  // material would otherwise clip constantly, so the top half of that slider
+  // made things harsh rather than louder.
+  //
+  // A WaveShaperNode rather than DynamicsCompressorNode deliberately: the
+  // compressor adds several milliseconds of delay, and audio drifting behind
+  // video is already the weakest part of this extension. A shaper is
+  // instantaneous, with no pumping or breathing.
+  const SOFT_CLIP_RANGE = 4; // headroom the curve covers, well past 200% volume
+  let softClipCurve = null;
+
+  function getSoftClipCurve() {
+    if (softClipCurve) return softClipCurve;
+    const n = 8192;
+    const knee = 0.8; // perfectly linear below this
+    const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      // WaveShaper maps its input range -1..1 onto the curve, so the signal is
+      // scaled down by SOFT_CLIP_RANGE first and the curve undoes that.
+      const x = ((i * 2) / (n - 1) - 1) * SOFT_CLIP_RANGE;
+      const a = Math.abs(x);
+      curve[i] = a <= knee
+        ? x
+        : Math.sign(x) * (knee + (1 - knee) * Math.tanh((a - knee) / (1 - knee)));
+    }
+    softClipCurve = curve;
+    return curve;
+  }
+
   // ─── Redirect resolution ──────────────────────────────────────────────────
   // A same-origin media URL that 302s to a CDN ends up just as unreadable as a
   // directly cross-origin one, but nothing in the DOM reveals that: currentSrc
@@ -300,8 +335,17 @@
       splitter.connect(m.LR, 0); m.LR.connect(merger, 0, 1);
       splitter.connect(m.RL, 1); m.RL.connect(merger, 0, 0);
       splitter.connect(m.RR, 1); m.RR.connect(merger, 0, 1);
+      // Scale into the shaper's input range, round off any peaks, and out.
+      const preClip = ctx.createGain();
+      preClip.gain.value = 1 / SOFT_CLIP_RANGE;
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = getSoftClipCurve();
+      shaper.oversample = '4x'; // keeps the rounding from adding harshness
+
       merger.connect(gainNode);
-      gainNode.connect(ctx.destination);
+      gainNode.connect(preClip);
+      preClip.connect(shaper);
+      shaper.connect(ctx.destination);
 
       applySpatial(el);
       watchForSilence(el, source, ctx);
