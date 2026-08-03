@@ -203,6 +203,7 @@
   const redirectCache = new Map(); // url → 'clean' | 'tainted' | 'pending'
 
   function redirectVerdict(el) {
+    if (el.srcObject) return 'clean'; // MSE / MediaSource — same-origin by construction
     const src = el.currentSrc || el.src;
     if (!src || /^(blob:|data:|mediastream:)/.test(src)) return 'clean';
 
@@ -224,9 +225,16 @@
         redirectCache.set(src, tainted ? 'tainted' : 'clean');
       })
       .catch(() => {
-        // Could not tell. Assume clean so behaviour matches what it was before
-        // this check existed — never make a site worse over a failed probe.
-        redirectCache.set(src, 'clean');
+        // The probe was refused. That is precisely what a CDN without CORS
+        // headers does, so treat "could not prove it is readable" as not
+        // readable. Assuming clean here was killing the audio outright: we
+        // hooked the element and the browser then fed the graph zeroes.
+        //
+        // The cost of being wrong in this direction is that a site simply
+        // cannot be split, with its audio untouched and still playing. The
+        // cost of being wrong the other way is silence until a reload. Those
+        // are not close.
+        redirectCache.set(src, 'tainted');
       })
       .finally(() => {
         if (redirectCache.get(src) === 'clean') flushPending();
@@ -257,10 +265,13 @@
 
     // No source chosen yet, so there is nothing to judge. Hooking now would
     // commit the irreversible call and then discover the media is unreadable
-    // once it loads — which is exactly what happened when the split was pressed
-    // before pressing play. Wait; the play/playing handlers will come back once
-    // a URL exists.
-    if (!(el.currentSrc || el.src)) return;
+    // once it loads — which is what happened when the split was pressed before
+    // pressing play. Wait; the play/playing handlers come back once a URL exists.
+    //
+    // srcObject is the exception: MSE players (Twitch) attach a MediaSource
+    // there and leave src/currentSrc empty, so requiring a URL here shut them
+    // out entirely. Those are same-origin by construction and safe to hook.
+    if (!el.srcObject && !(el.currentSrc || el.src)) return;
 
     // Same refusal, decided from the media URL before anything is committed.
     if (willBeTainted(el)) {
