@@ -74,26 +74,23 @@ broken.
 
 ---
 
-## Step 4 — Capture mode (brand new, do this last)
+## Step 4 — Sites that can't be split
 
-This is the experiment. It can't affect anything above, because it only turns on
-for sites you specifically switch over.
+Some sites serve their audio in a way the browser refuses to let any extension
+read. Netflix and Spotify (copy protection), and anything serving video from a
+separate CDN, are the common cases.
 
-1. Go to a site from Step 2 that said *"audio blocked by this site"*
-2. A **⚡ Try Capture Mode** button should appear — click it
-3. Chrome asks for a permission — accept
-4. The page reloads. Play the video.
+The rule is simple: **the extension should leave them completely alone.**
 
-Then tell me which of these happened:
+- [ ] Audio keeps playing normally — nothing goes silent
+- [ ] The popup explains itself rather than claiming to work
 
-- Audio plays **and** the ear buttons move it → **it works**
-- Audio plays but ear buttons do nothing → half works, I can fix it
-- No audio at all → doesn't work, we drop the idea
-- The button never appeared → tell me what the popup said instead
+Splitting not working there is expected. Audio *breaking* there is a bug worth
+reporting.
 
-**To undo:** click **⚡ Capture Mode On — Turn Off** in the popup. Or just turn
-the whole extension off and reload the page — that always gives you normal audio
-back.
+> Capture mode used to live here. It was removed — it never actually started,
+> and switching a site to it reloaded the page, which released the stuck audio
+> and made the reload look like a fix.
 
 ---
 

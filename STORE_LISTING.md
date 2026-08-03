@@ -68,20 +68,38 @@ audio engine. No audio is recorded or uploaded. No browsing history is
 read. No analytics, no tracking, no accounts, and no network requests
 of any kind.
 
-WHAT IT CANNOT DO
-Honest limitations, so you know before installing:
-• Protected content on Netflix, Spotify, Disney+ and similar services
-  cannot be modified — Chrome blocks all extensions from touching
-  DRM-protected audio. The extension detects these sites and leaves
-  them alone rather than breaking playback.
-• Video calls (Meet, Discord, Zoom) are not supported.
-• If you still hear something faintly in the "off" ear, check
-  Windows Spatial sound (Sonic / Dolby Atmos) and the Mono audio
-  accessibility setting — both deliberately send all sound to
-  both ears. Most headphones also leak a little between sides on
-  their own. The extension silences the channel completely.
-• A small number of sites serve media in a way that browsers will not
-  allow extensions to process. On those, turn it off and reload.
+WHERE IT WORKS
+YouTube, Twitch, Reddit, Vimeo, embedded players on news sites and
+blogs, and local video files opened in the browser.
+
+WHERE IT DOES NOT — worth reading before you install
+On every site below your audio keeps playing completely normally.
+The extension recognises them and steps aside rather than
+interfering.
+
+• Netflix, Spotify, Disney+, Prime Video, Hulu, Max, Apple TV,
+  Apple Music, Tidal, Paramount+
+  Copy-protected audio. Chrome blocks every extension from touching
+  it. This is a browser security rule, not something any extension
+  can work around.
+
+• Streamable, and some video hosts that deliver from a separate
+  server
+  Browsers do not let extensions read audio served this way.
+  Playback is unaffected, it simply cannot be split.
+
+• Video calls — Google Meet, Discord, Zoom
+  Live call audio works differently and is not supported.
+
+When a site cannot be split, the popup says so plainly instead of
+pretending to work.
+
+WORTH KNOWING
+If you still hear something faintly in the muted ear, check Windows
+"Spatial sound" (Sonic / Dolby Atmos) and the "Mono audio"
+accessibility setting. Both deliberately send all sound to both
+ears. Most headphones also leak slightly between sides. The
+extension itself silences the channel completely.
 ```
 
 ## Screenshots (1280×800 or 640×400)

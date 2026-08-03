@@ -316,9 +316,11 @@
     .privacy-note {
       font-size: 9px;
       color: var(--muted);
-      line-height: 1.45;
+      line-height: 1.5;
       letter-spacing: 0.03em;
     }
+
+    .privacy-note b { color: #a0a0bc; font-weight: 600; }
 
     .footer a {
       font-size: 9px;
@@ -394,20 +396,16 @@
     <!-- Only shown when audio came back silent. Reloading is the sole recovery:
          the browser hook cannot be undone once taken. -->
     <button class="ctrl-btn recover-btn" id="recoverBtn" hidden>↻  Reload Page To Restore Audio</button>
-
-    <!-- Shown only while a split is active, which is the only time anyone
-         would notice. The extension silences the channel completely; leakage
-         at this point comes from the headphones or from Windows. -->
-    <div class="bleed-hint" id="bleedHint" hidden>
-      Still hear the other ear faintly? Check Windows <b>Spatial sound</b> and
-      <b>Mono audio</b> — both send everything to both ears.
-    </div>
   </div>
 
   <div class="footer">
+    <!-- Always shown, never toggled. The split silences the channel completely;
+         anything still audible in the other ear comes from below the browser,
+         and a message that appears and disappears would read as a fault. -->
     <div class="privacy-note">
-      All processing happens on your device. No audio, browsing history, or
-      personal data is collected, stored, or sent anywhere.
+      Still hear the muted ear faintly? That's your headphones or Windows
+      <b>Spatial sound</b> / <b>Mono audio</b> — both send everything to both
+      ears. All processing stays on your device.
     </div>
   </div>
 
