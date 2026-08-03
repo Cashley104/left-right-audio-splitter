@@ -228,6 +228,19 @@
 
     .recover-btn[hidden] { display: none; }
 
+    /* Only visible while a split is active */
+    .bleed-hint {
+      font-size: 9px;
+      color: var(--muted);
+      line-height: 1.5;
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px solid var(--border);
+    }
+
+    .bleed-hint b { color: #a0a0bc; font-weight: 600; }
+    .bleed-hint[hidden] { display: none; }
+
 
     /* ── Route status ──
        Reports what the audio engine is actually doing, which is not the same
@@ -381,6 +394,14 @@
     <!-- Only shown when audio came back silent. Reloading is the sole recovery:
          the browser hook cannot be undone once taken. -->
     <button class="ctrl-btn recover-btn" id="recoverBtn" hidden>↻  Reload Page To Restore Audio</button>
+
+    <!-- Shown only while a split is active, which is the only time anyone
+         would notice. The extension silences the channel completely; leakage
+         at this point comes from the headphones or from Windows. -->
+    <div class="bleed-hint" id="bleedHint" hidden>
+      Still hear the other ear faintly? Check Windows <b>Spatial sound</b> and
+      <b>Mono audio</b> — both send everything to both ears.
+    </div>
   </div>
 
   <div class="footer">

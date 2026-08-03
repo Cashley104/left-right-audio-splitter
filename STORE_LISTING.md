@@ -75,6 +75,11 @@ Honest limitations, so you know before installing:
   DRM-protected audio. The extension detects these sites and leaves
   them alone rather than breaking playback.
 • Video calls (Meet, Discord, Zoom) are not supported.
+• If you still hear something faintly in the "off" ear, check
+  Windows Spatial sound (Sonic / Dolby Atmos) and the Mono audio
+  accessibility setting — both deliberately send all sound to
+  both ears. Most headphones also leak a little between sides on
+  their own. The extension silences the channel completely.
 • A small number of sites serve media in a way that browsers will not
   allow extensions to process. On those, turn it off and reload.
 ```

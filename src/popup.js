@@ -11,10 +11,12 @@
   const volValue     = document.getElementById('volValue');
   const routeStatus  = document.getElementById('routeStatus');
   const recoverBtn   = document.getElementById('recoverBtn');
+  const bleedHint    = document.getElementById('bleedHint');
 
   let enabled = false;
   let activeTabId = null;
   let snapPan = 0; // -1 left, +1 right, 0 = this window is not snapped
+  let currentPanOverride = null;
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -131,7 +133,15 @@
 
   // ── UI sync ────────────────────────────────────────────────────────────────
 
+  // Only surfaced while audio is genuinely being sent to one side, which is the
+  // only moment anyone would notice leakage in the other ear.
+  function updateBleedHint() {
+    const split = currentPanOverride !== null || (enabled && snapPan !== 0);
+    bleedHint.hidden = !split;
+  }
+
   function applyTabState({ monoFix, panOverride, swap, volume }) {
+    currentPanOverride = panOverride ?? null;
     if (monoFix !== undefined) fixAudioBtn.classList.toggle('active', monoFix);
     if (swap !== undefined)    swapBtn.classList.toggle('active', swap);
     leftEarBtn.classList.toggle('active',  panOverride === -1);
@@ -154,6 +164,7 @@
       .catch(() => null);
     const status = res?.status ?? null;
     snapPan = res?.pan ?? 0;
+    updateBleedHint();
 
     if (!status) {
       setRoute('no media on this page', 'idle');

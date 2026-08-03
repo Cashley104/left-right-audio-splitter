@@ -75,6 +75,7 @@ do not pass `latencyHint` to the `AudioContext` constructor.
 | Small A/V offset | Web Audio adds output latency. On a connection that stalls repeatedly the offset can accumulate, because `MediaElementAudioSourceNode` has no resync. |
 | Slight resampling | The context runs at the output device's rate, so 44.1 kHz content is resampled. Inherent to routing through Web Audio at all. |
 | No mobile | Chrome for Android and iOS do not support extensions. |
+| Faint sound still audible in the "silent" ear | Not the extension. Measured across every mode — plain, mono fix, swap, 200% volume, mono source — the silenced channel is exactly `0`, verified in `ear-test.html`. Residual sound comes from the playback chain below the browser: consumer headphones typically leak 40–60 dB between channels, and Windows **Spatial sound** (Sonic / Dolby Atmos) or the **Mono audio** accessibility setting mix both channels into both ears by design. Step 1 of `ear-test.html` reproduces it with the extension switched off. |
 
 ## Development
 
