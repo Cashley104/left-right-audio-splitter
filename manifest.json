@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Left Right Audio Splitter",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Split audio between left and right ears, or fix videos that only play in one ear. Per-tab control, works on any site.",
   "permissions": [
     "storage",

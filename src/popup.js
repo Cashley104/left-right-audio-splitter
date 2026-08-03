@@ -16,6 +16,7 @@
 
   let enabled = false;
   let activeTabId = null;
+  let snapPan = 0; // -1 left, +1 right, 0 = this window is not snapped
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -48,6 +49,7 @@
     const state = await chrome.runtime.sendMessage({ type: 'GET_STATE', tabId: activeTabId });
     if (state) {
       enabled = state.enabled;
+      snapPan = state.pan ?? 0;
       applyTabState(state);
       updatePowerUI();
     }
@@ -155,6 +157,11 @@
   async function refreshRouteStatus() {
     const status = await queryFrames({ type: 'GET_TAB_STATE' });
     refreshCaptureUI(status);
+    // Keep snap state live — the user may drag or snap the window while the
+    // popup is open.
+    chrome.runtime.sendMessage({ type: 'GET_STATE', tabId: activeTabId })
+      .then((s) => { if (s) snapPan = s.pan ?? 0; })
+      .catch(() => {});
 
     if (!status) {
       setRoute('no media on this page', 'idle');
@@ -171,6 +178,14 @@
     // Hooked successfully but the browser is feeding us zeroes — cross-origin
     // media the site is not allowed to share. The hook cannot be undone, so a
     // reload is the only way to get the audio back.
+    // Caught before hooking — audio is untouched and still playing normally,
+    // so there is nothing to recover from and no reload needed.
+    if (status.diag?.skippedCrossOrigin > 0 && !(status.diag?.hooked > 0)) {
+      setRoute('site blocks splitting — audio left alone', 'warn');
+      return;
+    }
+    // Caught after hooking, which means the audio is already dead. A reload is
+    // the only way back.
     if (status.diag?.silentBlocked > 0) {
       setRoute('audio blocked by this site', 'bad');
       recoverBtn.hidden = false;
@@ -199,13 +214,30 @@
       return;
     }
     if (status.diag?.hooked > 0) {
-      setRoute(`routing ${status.diag.hooked} source${status.diag.hooked > 1 ? 's' : ''}`, 'good');
+      const n = status.diag.hooked;
+      const src = `routing ${n} source${n > 1 ? 's' : ''}`;
+      // When auto-split is on, say whether this window actually counts as
+      // snapped. "Not snapped" is the difference between the feature being
+      // broken and the window simply not being where it needs to be.
+      if (enabled && status.panOverride === null) {
+        setRoute(
+          snapPan === -1 ? `${src} — snapped left`
+          : snapPan === 1 ? `${src} — snapped right`
+          : `${src} — window not snapped`,
+          snapPan === 0 ? 'warn' : 'good'
+        );
+        return;
+      }
+      setRoute(src, 'good');
       return;
     }
     setRoute(status.diag?.observed > 0 ? 'media found — press play' : 'no media on this page', 'idle');
   }
 
+  // Only touch the DOM when something actually changed. Rewriting the same text
+  // on every poll made the status line visibly flicker.
   function setRoute(text, kind) {
+    if (routeStatus.textContent === text) return;
     routeStatus.textContent = text;
     routeStatus.className = `route-status ${kind}`;
   }
@@ -233,29 +265,36 @@
       captureBtn.hidden = false;
       captureNote.hidden = false;
       if (info.capturing) {
-        captureBtn.textContent = '⚡  Capture Mode On — Turn Off';
-        captureNote.textContent = `Processing ${info.host} by capturing tab audio.`;
+        setText(captureBtn, '⚡  Capture Mode On — Turn Off');
+        setText(captureNote, `Processing ${info.host} by capturing tab audio.`);
       } else {
-        captureBtn.textContent = '⚡  Start Capture';
-        captureNote.textContent = info.error
+        setText(captureBtn, '⚡  Start Capture');
+        setText(captureNote, info.error
           ? `Last attempt failed: ${info.error}`
-          : 'Capture mode is on for this site. Press play on the page first, then click to start.';
+          : 'Capture mode is on for this site. Press play on the page first, then click to start.');
       }
       return;
     }
 
-    // Offered whenever the normal engine is not demonstrably working — audio
-    // came back silent, the hook threw, or nothing was found to hook at all.
-    // That last case covers players that never expose a media element (some
-    // music sites drive audio entirely from script), where previously the
-    // button never appeared and there was no way to try anything.
-    const notWorking = !status || !(status.diag?.hooked > 0);
-    captureBtn.hidden = !notWorking;
-    captureNote.hidden = !notWorking;
-    if (notWorking) {
-      captureBtn.textContent = '⚡  Try Capture Mode';
-      captureNote.textContent = 'Not working on this site? This processes the tab\'s audio output instead. Needs one permission and a reload.';
+    // Only offered on positive evidence that this site is blocked — audio came
+    // back silent, the hook threw, or the media is cross-origin and therefore
+    // unreadable. Previously this appeared whenever nothing was hooked, which
+    // includes every working site where the user simply had not pressed play
+    // yet, so it nagged constantly on pages that were completely fine.
+    const d = status?.diag;
+    const blocked = !!d && (d.silentBlocked > 0 || d.hookThrew > 0 || d.skippedCrossOrigin > 0);
+    captureBtn.hidden = !blocked;
+    captureNote.hidden = !blocked;
+    if (blocked) {
+      setText(captureBtn, '⚡  Try Capture Mode');
+      setText(captureNote, 'This site blocks normal audio processing. Capture mode reads the tab\'s output instead — needs one permission and a reload.');
     }
+  }
+
+  // Same flicker guard as setRoute, and it keeps a live error message from
+  // being wiped by the next poll tick.
+  function setText(el, text) {
+    if (el.textContent !== text) el.textContent = text;
   }
 
   captureBtn.addEventListener('click', async () => {

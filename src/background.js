@@ -49,10 +49,12 @@ const restored = chrome.storage.session.get('tabState')
   })
   .catch(() => {});
 
+let displays = [];
+
 // Get screen dimensions on startup
 async function refreshScreenSize() {
   try {
-    const displays = await chrome.system.display.getInfo();
+    displays = await chrome.system.display.getInfo();
     if (displays.length > 0) {
       const primary = displays.find(d => d.isPrimary) || displays[0];
       screenWidth = primary.bounds.width;
@@ -62,26 +64,47 @@ async function refreshScreenSize() {
     // Fallback — will be updated from content script
   }
 }
+
+// Which screen is this window actually on? Snap used to be measured against the
+// primary display for every window, so a window snapped on a second monitor
+// failed the test entirely and its audio stayed centred — heard in both ears.
+// workArea rather than bounds, because a snapped window fills the space left
+// over by the taskbar, not the whole screen.
+function screenForWindow(bounds) {
+  const cx = bounds.left + bounds.width / 2;
+  const cy = bounds.top + bounds.height / 2;
+  for (const d of displays) {
+    const a = d.workArea ?? d.bounds;
+    if (cx >= a.left && cx < a.left + a.width && cy >= a.top && cy < a.top + a.height) {
+      return a;
+    }
+  }
+  const primary = displays.find(d => d.isPrimary) || displays[0];
+  return primary?.workArea ?? { left: 0, top: 0, width: screenWidth, height: screenHeight };
+}
 refreshScreenSize();
 
 // Listen for display changes
 chrome.system.display.onDisplayChanged.addListener(refreshScreenSize);
 
-// Detect if a window is snapped to a horizontal half of the screen.
+// Detect if a window is snapped to a horizontal half of its screen.
 // Returns -1.0 (left snap), +1.0 (right snap), or null (not snapped).
-function detectSnap(bounds, sw) {
-  const tol = sw * 0.05; // 5% tolerance (~96px on 1920)
-  const halfW = sw / 2;
+// Positions are measured relative to that screen's own origin, so this works
+// on secondary monitors, which do not start at x = 0.
+function detectSnap(bounds, screen) {
+  const tol = screen.width * 0.06;
+  const halfW = screen.width / 2;
   if (Math.abs(bounds.width - halfW) > tol) return null;
-  if (Math.abs(bounds.left) <= tol) return -1.0;        // snapped left
-  if (Math.abs(bounds.left - halfW) <= tol) return 1.0; // snapped right
+  const relLeft = bounds.left - screen.left;
+  if (Math.abs(relLeft) <= tol) return -1.0;         // snapped left
+  if (Math.abs(relLeft - halfW) <= tol) return 1.0;  // snapped right
   return null;
 }
 
 // Compute pan from window bounds.
 // Returns -1.0 (snapped left), +1.0 (snapped right), or 0 (not snapped).
 function computeSpatial(windowBounds) {
-  return { pan: detectSnap(windowBounds, screenWidth) ?? 0 };
+  return { pan: detectSnap(windowBounds, screenForWindow(windowBounds)) ?? 0 };
 }
 
 async function updateAllWindows() {
@@ -350,9 +373,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'GET_STATE') {
-    restored.then(() => {
-      sendResponse({ ...getState(msg.tabId), screenWidth, screenHeight });
-    }).catch(() => sendResponse({ ...DEFAULT_STATE, screenWidth, screenHeight }));
+    restored
+      .then(() => panForTab(msg.tabId))
+      .then((pan) => sendResponse({ ...getState(msg.tabId), pan, screenWidth, screenHeight }))
+      .catch(() => sendResponse({ ...DEFAULT_STATE, pan: 0, screenWidth, screenHeight }));
     return true;
   }
 

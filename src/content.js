@@ -76,7 +76,7 @@
   // the popup to show real status.
   const diag = {
     hooked: 0, pending: 0, hookThrew: 0,
-    skippedStream: 0, skippedDrm: 0, silentBlocked: 0
+    skippedStream: 0, skippedDrm: 0, silentBlocked: 0, skippedCrossOrigin: 0
   };
 
   // ─── Audio Context ────────────────────────────────────────────────────────
@@ -134,6 +134,35 @@
     (h) => location.hostname === h || location.hostname.endsWith('.' + h)
   );
 
+  // ─── Cross-origin pre-check ───────────────────────────────────────────────
+  // Decides BEFORE the irreversible hook whether Web Audio would only ever see
+  // zeroes, so blocked sites keep playing normally instead of being silenced
+  // until the user reloads.
+  //
+  // This is not a guess. When a media element loads a cross-origin URL without
+  // a crossOrigin attribute, the browser issues a no-cors request and the
+  // response is opaque — Web Audio is never permitted to read it, whatever
+  // headers the server sent. Checking the origin is checking the actual rule.
+  //
+  // It cannot catch everything: a same-origin URL that redirects to a CDN only
+  // reveals itself after the request, and those still land in watchForSilence
+  // below. But it catches the common case, which is the one that was killing
+  // audio outright.
+  function willBeTainted(el) {
+    const src = el.currentSrc || el.src;
+    if (!src) return false;
+    // blob: (MSE) and data: are same-origin by construction — YouTube, Twitch
+    // and most streaming players live here and are perfectly readable.
+    if (/^(blob:|data:|mediastream:)/.test(src)) return false;
+    try {
+      const url = new URL(src, location.href);
+      if (url.origin === location.origin) return false;
+      return !el.crossOrigin;
+    } catch (e) {
+      return false; // unparseable — let the normal path deal with it
+    }
+  }
+
   // ─── Panner Node Setup ───────────────────────────────────────────────────
   function createPannerForElement(el) {
     if (mediaNodes.has(el)) return;
@@ -142,6 +171,12 @@
     // Refuse to burn the irreversible hook where it can only produce silence.
     if (isDrmHost) {
       diag.skippedDrm++;
+      return;
+    }
+
+    // Same refusal, decided from the media URL before anything is committed.
+    if (willBeTainted(el)) {
+      diag.skippedCrossOrigin++;
       return;
     }
 
