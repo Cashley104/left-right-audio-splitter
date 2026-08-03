@@ -88,6 +88,11 @@ interfering.
   Browsers do not let extensions read audio served this way.
   Playback is unaffected, it simply cannot be split.
 
+• SoundCloud, Mixcloud, and most browser games
+  These build sound directly in code rather than using a video or
+  audio player, so there is nothing for an extension to attach to.
+  Bandcamp and most other music sites work normally.
+
 • Video calls — Google Meet, Discord, Zoom
   Live call audio works differently and is not supported.
 
