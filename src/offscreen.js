@@ -71,8 +71,20 @@ function applyState(state) {
   const vol = Number.isFinite(state.volume) ? state.volume : 1;
   const target = vol * comp;
 
-  nodes.panner.pan.setTargetAtTime(pan, now, 0.08);
-  nodes.gain.gain.setTargetAtTime(Number.isFinite(target) ? target : 1, now, 0.08);
+  // Linear ramps land exactly on the target. setTargetAtTime only approaches
+  // it, leaving audible bleed in the ear that should be silent.
+  rampTo(nodes.panner.pan, pan, now, 0.08);
+  rampTo(nodes.gain.gain, Number.isFinite(target) ? target : 1, now, 0.08);
+}
+
+function rampTo(param, target, now, seconds) {
+  try {
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+    param.linearRampToValueAtTime(target, now + seconds);
+  } catch (e) {
+    try { param.value = target; } catch (e2) {}
+  }
 }
 
 async function start(streamId, state, tabId) {

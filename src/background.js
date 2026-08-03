@@ -183,38 +183,64 @@ function saveCaptureHosts() {
   chrome.storage.local.set({ captureHosts: [...captureHosts] }).catch(() => {});
 }
 
+let lastCaptureError = null;
+let offscreenPending = null;
+
 async function ensureOffscreen() {
-  if (await chrome.offscreen.hasDocument?.()) return;
-  await chrome.offscreen.createDocument({
-    url: 'src/offscreen.html',
-    reasons: ['USER_MEDIA'],
-    justification: 'Holds the audio graph that processes captured tab audio.'
-  });
+  // Chrome allows exactly one offscreen document, and createDocument throws if
+  // one already exists. Two overlapping calls used to produce the "already up"
+  // error that made capture mode impossible to retry.
+  if (offscreenPending) return offscreenPending;
+  offscreenPending = (async () => {
+    try {
+      if (await chrome.offscreen.hasDocument?.()) return;
+      await chrome.offscreen.createDocument({
+        url: 'src/offscreen.html',
+        reasons: ['USER_MEDIA'],
+        justification: 'Holds the audio graph that processes captured tab audio.'
+      });
+    } finally {
+      offscreenPending = null;
+    }
+  })();
+  return offscreenPending;
 }
 
 async function startCapture(tabId) {
-  // getMediaStreamId can reject without a recent user gesture on the tab, so
-  // failures here are expected and surfaced rather than swallowed.
-  await ensureOffscreen();
-  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
-  const pan = await panForTab(tabId);
-  const res = await chrome.runtime.sendMessage({
-    target: 'offscreen',
-    type: 'CAPTURE_START',
-    streamId,
-    tabId,
-    state: { ...getState(tabId), pan }
-  });
-  if (!res?.ok) throw new Error(res?.error ?? 'capture failed to start');
-  capturingTabId = tabId;
-  return true;
+  lastCaptureError = null;
+  try {
+    await ensureOffscreen();
+    // Rejects without a recent user gesture on the tab, which is why this is
+    // only ever called from a popup click and never automatically on load.
+    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+    const pan = await panForTab(tabId);
+    const res = await chrome.runtime.sendMessage({
+      target: 'offscreen',
+      type: 'CAPTURE_START',
+      streamId,
+      tabId,
+      state: { ...getState(tabId), pan }
+    });
+    if (!res?.ok) throw new Error(res?.error ?? 'capture failed to start');
+    capturingTabId = tabId;
+    return true;
+  } catch (e) {
+    // Tear the document down on failure. Leaving it behind was what made every
+    // retry fail with "a document already exists", and left the content script
+    // stood down while nothing was actually processing the audio.
+    lastCaptureError = String(e?.message ?? e);
+    await stopCapture();
+    throw e;
+  }
 }
 
 async function stopCapture() {
   try {
     await chrome.runtime.sendMessage({ target: 'offscreen', type: 'CAPTURE_STOP' });
   } catch (e) {}
-  try { await chrome.offscreen.closeDocument(); } catch (e) {}
+  try {
+    if (await chrome.offscreen.hasDocument?.()) await chrome.offscreen.closeDocument();
+  } catch (e) {}
   capturingTabId = null;
 }
 
@@ -273,9 +299,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // it never takes the irreversible hook that would zero the tab audio
         // before capture can read it.
         sendResponse({ ...getState(tabId), pan, captureMode: useCapture });
-        if (useCapture && capturingTabId !== tabId) {
-          startCapture(tabId).catch(() => {}); // popup offers a manual retry
-        }
+        // Deliberately NOT auto-starting capture here. getMediaStreamId needs a
+        // recent user gesture on the tab, and a page load is not one — it
+        // failed silently, leaving the frame stood down with nothing processing
+        // the audio, which reads as "the buttons do nothing". The popup starts
+        // it from a real click instead.
       })
       .catch(() => sendResponse(null));
     return true; // async response
@@ -287,7 +315,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({
         host,
         isCaptureHost: !!host && captureHosts.has(host),
-        capturing: capturingTabId === msg.tabId
+        capturing: capturingTabId === msg.tabId,
+        error: lastCaptureError
       });
     }).catch(() => sendResponse(null));
     return true;

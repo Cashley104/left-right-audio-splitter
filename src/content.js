@@ -247,15 +247,15 @@
           return;
         }
         zeroRuns++;
-        if (zeroRuns >= 5) { // ~2.5s of unbroken digital silence while playing
+        if (zeroRuns >= 6) { // ~1.2s of unbroken digital silence while playing
           diag.silentBlocked++;
           finish();
           return;
         }
       }
 
-      if (checks >= 30) finish(); // give up quietly rather than poll forever
-    }, 500);
+      if (checks >= 60) finish(); // give up quietly rather than poll forever
+    }, 200);
 
     function finish() {
       clearInterval(timer);
@@ -357,12 +357,17 @@
       targetPan = 0;
     }
 
-    const targetGain = userVolume * panCompensation(targetPan);
-
-    panner.pan.setTargetAtTime(targetPan, now, smoothing);
+    const rawGain = userVolume * panCompensation(targetPan);
     // Never let a bad value reach the graph — a NaN here silences the element
     // permanently, which is the single worst failure this extension can produce.
-    gain.gain.setTargetAtTime(Number.isFinite(targetGain) ? targetGain : 1, now, smoothing);
+    const targetGain = Number.isFinite(rawGain) ? rawGain : 1;
+
+    // Linear ramps, not setTargetAtTime. setTargetAtTime approaches its target
+    // exponentially and never actually reaches it — it settles around -0.993
+    // instead of -1, and that residue leaks audibly into the ear that is
+    // supposed to be silent. A ramp lands on the exact value.
+    rampTo(panner.pan, targetPan, now, smoothing);
+    rampTo(gain.gain, targetGain, now, smoothing);
   }
 
   // StereoPannerNode sums both input channels at UNITY gain when panned hard:
@@ -375,6 +380,19 @@
   function panCompensation(pan) {
     if (monoFixActive) return 1;
     return 1 / (1 + 0.5 * Math.abs(pan));
+  }
+
+  // Smoothly reach a value and actually land on it. Cancelling first stops a
+  // previous ramp from fighting this one when buttons are pressed in quick
+  // succession.
+  function rampTo(param, target, now, seconds) {
+    try {
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(param.value, now);
+      param.linearRampToValueAtTime(target, now + seconds);
+    } catch (e) {
+      try { param.value = target; } catch (e2) {}
+    }
   }
 
   function applyToAll() {

@@ -1,8 +1,4 @@
 // popup.js
-
-// Where "Report a broken site" goes. Set to the repo's issue tracker.
-const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/issues/new';
-
 (async () => {
   const powerBtn     = document.getElementById('powerBtn');
   const statusText   = document.getElementById('statusText');
@@ -17,7 +13,6 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
   const recoverBtn   = document.getElementById('recoverBtn');
   const captureBtn   = document.getElementById('captureBtn');
   const captureNote  = document.getElementById('captureNote');
-  const feedbackLink = document.getElementById('feedbackLink');
 
   let enabled = false;
   let activeTabId = null;
@@ -59,6 +54,10 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
   } catch (e) {}
 
   refreshRouteStatus();
+  // Keep polling while the popup is open. Detecting blocked audio takes a
+  // second or two of listening, so a single check on open almost always ran
+  // before the answer existed — which is why warnings seemed not to appear.
+  setInterval(refreshRouteStatus, 400);
 
   // ── Power button ───────────────────────────────────────────────────────────
 
@@ -135,37 +134,6 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
     applyTabState({ monoFix: false, panOverride: null, swap: false, volume: 1 });
     updatePowerUI();
     refreshRouteStatus();
-  });
-
-  // ── Feedback ───────────────────────────────────────────────────────────────
-  // The only channel for finding out which sites break. Every failure path in
-  // the content script used to be a silent catch, so broken sites were
-  // invisible. Prefills the hostname and what the engine actually reported.
-
-  feedbackLink.addEventListener('click', async (e) => {
-    e.preventDefault();
-    const status = await queryFrames({ type: 'GET_TAB_STATE' });
-    // Hostname comes from the frame itself rather than tab.url, so this keeps
-    // working regardless of what host permissions are granted.
-    const host = status?.host ?? '(unknown)';
-    const body = [
-      'What went wrong:',
-      '',
-      '',
-      '--- diagnostics (please keep) ---',
-      `site: ${host}`,
-      `version: ${chrome.runtime.getManifest().version}`,
-      `audio context: ${status?.contextState ?? 'n/a'}`,
-      `routed: ${status?.diag?.hooked ?? 0}`,
-      `waiting on gesture: ${status?.diag?.pending ?? 0}`,
-      `hook errors: ${status?.diag?.hookThrew ?? 0}`,
-      `live streams skipped: ${status?.diag?.skippedStream ?? 0}`,
-      `drm skipped: ${status?.diag?.skippedDrm ?? 0}`,
-      `silent/blocked: ${status?.diag?.silentBlocked ?? 0}`
-    ].join('\n');
-    chrome.tabs.create({
-      url: `${FEEDBACK_URL}?title=${encodeURIComponent(`[site] ${host}`)}&body=${encodeURIComponent(body)}`
-    });
   });
 
   // ── UI sync ────────────────────────────────────────────────────────────────
@@ -269,18 +237,24 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
         captureNote.textContent = `Processing ${info.host} by capturing tab audio.`;
       } else {
         captureBtn.textContent = '⚡  Start Capture';
-        captureNote.textContent = 'Capture mode is on for this site but not running. Click to start.';
+        captureNote.textContent = info.error
+          ? `Last attempt failed: ${info.error}`
+          : 'Capture mode is on for this site. Press play on the page first, then click to start.';
       }
       return;
     }
 
-    // Only offer it where the normal engine actually failed.
-    const blocked = status?.diag?.silentBlocked > 0 || status?.diag?.hookThrew > 0;
-    captureBtn.hidden = !blocked;
-    captureNote.hidden = !blocked;
-    if (blocked) {
+    // Offered whenever the normal engine is not demonstrably working — audio
+    // came back silent, the hook threw, or nothing was found to hook at all.
+    // That last case covers players that never expose a media element (some
+    // music sites drive audio entirely from script), where previously the
+    // button never appeared and there was no way to try anything.
+    const notWorking = !status || !(status.diag?.hooked > 0);
+    captureBtn.hidden = !notWorking;
+    captureNote.hidden = !notWorking;
+    if (notWorking) {
       captureBtn.textContent = '⚡  Try Capture Mode';
-      captureNote.textContent = 'Processes this tab\'s audio output instead. Needs one permission and a page reload.';
+      captureNote.textContent = 'Not working on this site? This processes the tab\'s audio output instead. Needs one permission and a reload.';
     }
   }
 
@@ -300,11 +274,14 @@ const FEEDBACK_URL = 'https://github.com/REPLACE_ME/left-right-audio-splitter/is
         chrome.tabs.reload(activeTabId);
         window.close();
       } else {
+        captureNote.textContent = 'Starting…';
         const res = await chrome.runtime
           .sendMessage({ type: 'START_CAPTURE_NOW', tabId: activeTabId })
           .catch(() => null);
-        if (!res?.ok) captureNote.textContent = `Could not start: ${res?.error ?? 'unknown error'}`;
-        else refreshCaptureUI(null);
+        if (!res?.ok) {
+          captureNote.textContent =
+            `Could not start: ${res?.error ?? 'unknown error'}. Make sure the page is playing, then try again.`;
+        }
       }
       return;
     }
