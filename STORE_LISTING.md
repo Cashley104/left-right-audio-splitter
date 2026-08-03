@@ -69,9 +69,9 @@ read. No analytics, no tracking, no accounts, and no network requests
 of any kind.
 
 WHERE IT WORKS
-YouTube, Twitch, Reddit's own videos, embedded players on news sites
-and blogs, and local video files opened in the browser. Most sites
-that play video work — the exceptions are listed below.
+YouTube, Twitch, Vimeo, Reddit's own videos, embedded players on news
+sites, and local video files opened in the browser. Most sites that
+play video work — the exceptions are listed below.
 
 WHERE IT DOES NOT — worth reading before you install
 On every site below your audio keeps playing completely normally.
@@ -89,10 +89,12 @@ interfering.
   Browsers do not let extensions read audio served this way.
   Playback is unaffected, it simply cannot be split.
 
-• SoundCloud, Mixcloud, and most browser games
-  These build sound directly in code rather than using a video or
-  audio player, so there is nothing for an extension to attach to.
-  Bandcamp and most other music sites work normally.
+• Music streaming sites — SoundCloud, Bandcamp, Mixcloud — and
+  most browser games
+  These build sound directly in code rather than using a normal
+  video or audio player, so there is nothing for an extension to
+  attach to. This extension is built for video; music streaming is
+  largely outside what it can reach.
 
 • Video calls — Google Meet, Discord, Zoom
   Live call audio works differently and is not supported.
