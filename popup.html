@@ -273,10 +273,15 @@
       padding: 0 2px;
     }
 
+    /* Label and readout are locked to the same width so the track is centred
+       in the row. Otherwise "VOL" being narrower than "100%" pushes the track
+       left, and the 100% thumb — which sits dead centre of its own track —
+       lands visibly off-centre in the popup. */
     .vol-row label {
       font-size: 10px;
       color: #a0a0bc;
       letter-spacing: 0.06em;
+      width: 34px;
       flex-shrink: 0;
     }
 
