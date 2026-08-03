@@ -255,6 +255,13 @@
       return;
     }
 
+    // No source chosen yet, so there is nothing to judge. Hooking now would
+    // commit the irreversible call and then discover the media is unreadable
+    // once it loads — which is exactly what happened when the split was pressed
+    // before pressing play. Wait; the play/playing handlers will come back once
+    // a URL exists.
+    if (!(el.currentSrc || el.src)) return;
+
     // Same refusal, decided from the media URL before anything is committed.
     if (willBeTainted(el)) {
       diag.skippedCrossOrigin++;
@@ -675,7 +682,6 @@
         volume: userVolume,
         diag: { ...diag, pending: pendingElements.size, observed: observedElements.size },
         contextState: sharedCtx ? sharedCtx.state : 'none',
-        captureMode,
         host: location.hostname
       });
       return true;
