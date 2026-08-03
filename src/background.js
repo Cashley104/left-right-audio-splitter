@@ -173,13 +173,51 @@ chrome.windows.onBoundsChanged.addListener(() => {
 // re-enable it, which read as "it only works after a reload". Content scripts
 // re-request state via FRAME_READY once they come back up.
 
+const tabHosts = new Map();  // tabId → hostname of the top frame
+const tabFrames = new Map(); // tabId → Set<frameId>, learned from FRAME_READY
+
 // Clean up when tab closes
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabState.delete(tabId);
   tabHosts.delete(tabId);
+  tabFrames.delete(tabId);
   persist();
   syncTracking();
 });
+
+// Ask every frame individually and merge the answers.
+//
+// Broadcasting to a whole tab delivers only the FIRST reply, and which frame
+// wins is a race — the video's frame one moment, an empty ad frame the next,
+// which is why the status flickered between "1 source" and "no media". Having
+// empty frames stay silent made it worse: their ports close immediately and the
+// whole request resolves empty before the frame with the video ever answers,
+// so almost everything reported "no media". Addressing frames explicitly
+// removes the race instead of trying to win it.
+async function collectTabStatus(tabId) {
+  const frameIds = [...(tabFrames.get(tabId) ?? new Set([0]))];
+  const replies = await Promise.all(frameIds.map((frameId) =>
+    chrome.tabs.sendMessage(tabId, { type: 'GET_TAB_STATE' }, { frameId })
+      .catch(() => null)
+  ));
+
+  const live = replies.filter(Boolean);
+  if (!live.length) return null;
+
+  const keys = ['hooked', 'pending', 'hookThrew', 'skippedStream',
+                'skippedDrm', 'silentBlocked', 'skippedCrossOrigin', 'observed'];
+  const total = Object.fromEntries(keys.map(k => [k, 0]));
+  for (const r of live) {
+    for (const k of keys) total[k] += r.diag?.[k] ?? 0;
+  }
+
+  // Report from whichever frame is actually doing the work.
+  const primary = live.find(r => r.diag?.hooked > 0)
+    ?? live.find(r => r.diag?.observed > 0)
+    ?? live[0];
+
+  return { ...primary, diag: total };
+}
 
 // Push authoritative state to every frame in a tab.
 function broadcast(tabId) {
@@ -214,11 +252,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const tabId = sender.tab?.id;
     if (!tabId) { sendResponse(null); return true; }
     if (msg.host && sender.frameId === 0) tabHosts.set(tabId, msg.host);
+    // Remember which frames exist so status can be gathered from all of them.
+    if (!tabFrames.has(tabId)) tabFrames.set(tabId, new Set());
+    tabFrames.get(tabId).add(sender.frameId ?? 0);
     restored
       .then(() => panForTab(tabId))
       .then((pan) => sendResponse({ ...getState(tabId), pan }))
       .catch(() => sendResponse(null));
     return true; // async response
+  }
+
+  // Aggregated status for the popup, gathered across every frame.
+  if (msg.type === 'GET_TAB_STATUS') {
+    Promise.all([collectTabStatus(msg.tabId), panForTab(msg.tabId)])
+      .then(([status, pan]) => sendResponse({ status, pan }))
+      .catch(() => sendResponse({ status: null, pan: 0 }));
+    return true;
   }
 
   if (msg.type === 'GET_STATE') {

@@ -615,15 +615,9 @@
     }
 
     if (msg.type === 'GET_TAB_STATE') {
-      // Only frames that actually have media answer. The popup broadcasts to
-      // every frame and takes the first reply, so on a page full of iframes the
-      // winner was a race — the video's frame one tick, an empty ad frame the
-      // next, making the status flip between "1 source" and "no media". Silent
-      // frames drop out of the race; if nobody answers, there genuinely is no
-      // media and the popup says so.
-      const hasMedia = observedElements.size > 0 || diag.hooked > 0 ||
-                       diag.skippedCrossOrigin > 0 || diag.skippedDrm > 0;
-      if (!hasMedia) return; // no reply — silence means "nothing here"
+      // Every frame answers. The background addresses frames individually and
+      // merges the results, so there is no first-reply race to duck out of —
+      // staying silent here was what made almost everything report "no media".
 
       // Reports what this frame is actually doing, not just what was requested.
       // The popup uses this to tell "on" apart from "on but silently blocked".

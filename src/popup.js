@@ -31,13 +31,6 @@
     return chrome.runtime.sendMessage({ ...msg, tabId: activeTabId }).catch(() => null);
   }
 
-  // Status is read from the frames, because only they know whether the hook
-  // actually took hold.
-  async function queryFrames(msg) {
-    if (!activeTabId) return null;
-    return chrome.tabs.sendMessage(activeTabId, msg).catch(() => null);
-  }
-
   // ── Boot: load per-tab state ──────────────────────────────────────────────
 
   const tab = await getActiveTab();
@@ -153,12 +146,14 @@
   // ACTIVE purely from the toggle, so on a site where the hook silently failed
   // it claimed to be working while the user heard nothing.
   async function refreshRouteStatus() {
-    const status = await queryFrames({ type: 'GET_TAB_STATE' });
-    // Keep snap state live — the user may drag or snap the window while the
-    // popup is open.
-    chrome.runtime.sendMessage({ type: 'GET_STATE', tabId: activeTabId })
-      .then((s) => { if (s) snapPan = s.pan ?? 0; })
-      .catch(() => {});
+    // One call to the background, which polls every frame and merges the
+    // results. Also returns live snap state, since the window can be moved
+    // while the popup is open.
+    const res = await chrome.runtime
+      .sendMessage({ type: 'GET_TAB_STATUS', tabId: activeTabId })
+      .catch(() => null);
+    const status = res?.status ?? null;
+    snapPan = res?.pan ?? 0;
 
     if (!status) {
       setRoute('no media on this page', 'idle');
