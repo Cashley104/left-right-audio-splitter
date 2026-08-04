@@ -69,34 +69,29 @@ read. No analytics, no tracking, no accounts, and no network requests
 of any kind.
 
 WHERE IT WORKS
-YouTube, Twitch, Vimeo, Reddit's own videos, embedded players on news
-sites, and local video files opened in the browser. Most sites that
-play video work — the exceptions are listed below.
+Most sites that play video through an ordinary player: video hosting
+sites, social feeds, news sites, embedded players, and local video
+files opened in the browser.
 
 WHERE IT DOES NOT — worth reading before you install
-On every site below your audio keeps playing completely normally.
-The extension recognises them and steps aside rather than
-interfering.
+On these your audio keeps playing completely normally. The extension
+recognises them and steps aside rather than interfering.
 
-• Netflix, Spotify, Disney+, Prime Video, Hulu, Max, Apple TV,
-  Apple Music, Tidal, Paramount+
-  Copy-protected audio. Chrome blocks every extension from touching
-  it. This is a browser security rule, not something any extension
-  can work around.
+• Paid streaming services that use copy protection
+  Chrome blocks every extension from touching protected audio. This
+  is a browser security rule, not something any extension can work
+  around.
 
-• Streamable, and some video hosts that deliver from a separate
-  server
-  Browsers do not let extensions read audio served this way.
+• Some video hosts that deliver media from a separate server
+  Browsers do not allow extensions to read audio served this way.
   Playback is unaffected, it simply cannot be split.
 
-• Music streaming sites — SoundCloud, Bandcamp, Mixcloud — and
-  most browser games
-  These build sound directly in code rather than using a normal
+• Music streaming platforms and most browser games
+  These build sound directly in code rather than using an ordinary
   video or audio player, so there is nothing for an extension to
-  attach to. This extension is built for video; music streaming is
-  largely outside what it can reach.
+  attach to. This is built for video.
 
-• Video calls — Google Meet, Discord, Zoom
+• Video calling apps
   Live call audio works differently and is not supported.
 
 When a site cannot be split, the popup says so plainly instead of
