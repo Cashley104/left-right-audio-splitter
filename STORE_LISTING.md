@@ -98,11 +98,11 @@ When a site cannot be split, the popup says so plainly instead of
 pretending to work.
 
 WORTH KNOWING
-If you still hear something faintly in the muted ear, check Windows
-"Spatial sound" (Sonic / Dolby Atmos) and the "Mono audio"
-accessibility setting. Both deliberately send all sound to both
-ears. Most headphones also leak slightly between sides. The
-extension itself silences the channel completely.
+If you still hear something faintly in the muted ear, check your
+system's spatial sound setting and its mono audio accessibility
+option. Both deliberately send all sound to both ears. Most
+headphones also leak a little between sides. The extension itself
+silences the channel completely.
 ```
 
 ## Screenshots (1280×800 or 640×400)
