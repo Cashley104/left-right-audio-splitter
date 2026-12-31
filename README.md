@@ -14,7 +14,9 @@ personal data leaves the machine — see [PRIVACY.md](PRIVACY.md).
 
 ## Install
 
-Not yet on the Web Store for this version. To run it from source:
+[Install it from the Chrome Web Store](https://chromewebstore.google.com/detail/left-right-audio-splitter/magdlljkgnbhgonbojmoonhclhifmalc).
+
+To run it from source instead:
 
 1. Go to `chrome://extensions`
 2. Turn on **Developer mode**
